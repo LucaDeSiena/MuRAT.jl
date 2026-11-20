@@ -13,16 +13,17 @@ below. MATLAB: no MATLAB counterpart (Julia helper).
 # Returns
 - `i`: index such that `q` lies between `g[i]` and `g[i+1]` (1 ≤ i ≤ n-1; a point
   on the last node gets i = n-1, f = 1); 0 if `q` is outside `g` or `g` has < 2 nodes.
-- `f`: `(q - g[i]) / (g[i+1] - g[i])` in [0, 1]; 0.0 when outside.
+- `f`: `(q - g[i]) / (g[i+1] - g[i])` in [0, 1]; 0 when outside.
 """
 function grid_locate(g::AbstractVector, q::Real)
     n = length(g)
-    n < 2 && return (0, 0.0)
+    f0 = zero(float(promote_type(eltype(g), typeof(q))))
+    n < 2 && return (0, f0)
     if g[end] >= g[1]
-        (q < g[1] || q > g[end]) && return (0, 0.0)
+        (q < g[1] || q > g[end]) && return (0, f0)
         i = clamp(searchsortedlast(g, q), 1, n - 1)
     else
-        (q > g[1] || q < g[end]) && return (0, 0.0)
+        (q > g[1] || q < g[end]) && return (0, f0)
         i = clamp(searchsortedlast(g, q, rev = true), 1, n - 1)
     end
     return (i, (q - g[i]) / (g[i+1] - g[i]))
@@ -49,7 +50,7 @@ function interp3_linear(x, y, z, V::AbstractArray{<:Real,3}, xq::Real, yq::Real,
     i, fx = grid_locate(x, xq)
     j, fy = grid_locate(y, yq)
     k, fz = grid_locate(z, zq)
-    (i == 0 || j == 0 || k == 0) && return NaN
+    (i == 0 || j == 0 || k == 0) && return promote_type(eltype(V), typeof(fx), typeof(fy), typeof(fz))(NaN)
     # Interpolate along x, then y, then z (V is indexed [y, x, z])
     c00 = V[j, i, k] * (1 - fx) + V[j, i+1, k] * fx
     c10 = V[j+1, i, k] * (1 - fx) + V[j+1, i+1, k] * fx

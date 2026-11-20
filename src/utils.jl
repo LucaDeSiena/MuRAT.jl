@@ -1,7 +1,7 @@
 # General helpers reproducing the MATLAB behaviour MuRAT relies on.
 
 """
-    matlab_colon(a, d, b) -> Vector{Float64}
+    matlab_colon(a, d, b) -> Vector
 
 Vector `a:d:b` computed exactly as MATLAB's colon operator (same number of
 elements and same values, built symmetrically from both ends).
@@ -19,15 +19,16 @@ instead of n). When an exact count is
 needed, build the range from an integer count instead (as done in `murat_qc`).
 
 # Arguments
-- `a`, `d`, `b`: start, step and end (converted to Float64).
+- `a`, `d`, `b`: start, step and end (promoted to a common floating-point type,
+  Float64 for integers).
 
 # Returns
 - The vector of values from `a` to (at most) `b` with step `d`.
 """
 function matlab_colon(a::Real, d::Real, b::Real)
-    a, d, b = float(a), float(d), float(b)
-    (d == 0 || (d > 0 && a > b) || (d < 0 && a < b)) && return Float64[]
-    tol = 2.0 * eps() * max(abs(a), abs(b))
+    a, d, b = float.(promote(a, d, b))
+    (d == 0 || (d > 0 && a > b) || (d < 0 && a < b)) && return typeof(a)[]
+    tol = 2 * eps(typeof(a)) * max(abs(a), abs(b))
     sig = sign(d)
     # n = number of intervals (length - 1); integer start with unit step is exact
     n = (a == floor(a) && d == 1) ? Int(floor(b) - a) : Int(floor((b - a) / d + tol))
@@ -37,7 +38,7 @@ function matlab_colon(a::Real, d::Real, b::Real)
         c = b
     end
     # First half from a forwards, second half from c backwards (MATLAB symmetry)
-    v = zeros(n + 1)
+    v = zeros(typeof(a), n + 1)
     for k in 0:fld(n, 2)
         v[1+k] = a + k * d
         v[n+1-k] = c - k * d
@@ -83,7 +84,7 @@ function smooth_moving(y::AbstractVector, span::Real)
 end
 
 """
-    detrend_linear(x) -> Vector{Float64}
+    detrend_linear(x) -> Vector
 
 Remove the least-squares straight line (MATLAB `detrend(x,1)`).
 Applied to each waveform before tapering and filtering (`murat_envelope`).
@@ -91,14 +92,15 @@ MATLAB: `detrend(x, 1)`, called in `Murat_envelope.m`.
 """
 function detrend_linear(x::AbstractVector)
     n = length(x)
-    t = collect(1.0:n)
-    G = hcat(ones(n), t)
+    T = float(eltype(x))
+    t = collect(T, 1:n)
+    G = hcat(ones(T, n), t)
     c = G \ float.(x)
     return float.(x) .- G * c
 end
 
 """
-    tukeywin(n, r) -> Vector{Float64}
+    tukeywin(n, r) -> Vector
 
 Tukey (tapered cosine) window, MATLAB `tukeywin(n, r)`.
 `r` is the fraction of the window inside the cosine tapers: `r ≤ 0` gives a
@@ -107,14 +109,15 @@ rectangular window, `r ≥ 1` a Hann window. Used as a 5% taper on each waveform
 MATLAB: `tukeywin` (Signal Processing Toolbox), called in `Murat_envelope.m`.
 """
 function tukeywin(n::Integer, r::Real)
-    r <= 0 && return ones(n)
-    r >= 1 && return 0.5 .* (1 .- cos.(2π .* (0:n-1) ./ (n - 1)))
+    T = float(typeof(r))
+    r <= 0 && return ones(T, n)
+    r >= 1 && return T.(0.5 .* (1 .- cos.(2π .* (0:n-1) ./ (n - 1))))
     t = range(0, 1, length = n)
     per = r / 2
     # tl = last sample of the left taper, th = first sample of the right taper
     tl = floor(Int, per * (n - 1)) + 1
     th = n - tl + 1
-    w = ones(n)
+    w = ones(T, n)
     for i in 1:tl
         w[i] = 0.5 * (1 + cos(π / per * (t[i] - per)))
     end
@@ -125,7 +128,7 @@ function tukeywin(n::Integer, r::Real)
 end
 
 """
-    trapz_columns(Y, dt) -> Vector{Float64}
+    trapz_columns(Y, dt) -> Vector
 
 Trapezoidal integral of each column of `Y` with uniform spacing `dt`.
 Used to integrate envelope energy in the body, coda and noise windows
@@ -133,7 +136,7 @@ Used to integrate envelope energy in the body, coda and noise windows
 MATLAB: `trapz(0:dt:..., Y)`, called in `Murat_body.m`.
 """
 function trapz_columns(Y::AbstractMatrix, dt::Real)
-    size(Y, 1) < 2 && return zeros(size(Y, 2))
+    size(Y, 1) < 2 && return zeros(float(promote_type(eltype(Y), typeof(dt))), size(Y, 2))
     # dt * (sum of all samples - half of the first and last)
     return vec(dt .* (sum(Y, dims = 1) .- (Y[1:1, :] .+ Y[end:end, :]) ./ 2))
 end
@@ -152,7 +155,7 @@ MATLAB: `Murat_unfoldXYZ.m`.
 """
 function unfold_xyz(x, y, z)
     lx, ly, lz = length(x), length(y), length(z)
-    r = zeros(lx * ly * lz, 3)
+    r = zeros(float(promote_type(eltype(x), eltype(y), eltype(z))), lx * ly * lz, 3)
     idx = 0
     for i in 1:lx, j in 1:ly, k in 1:lz
         idx += 1
@@ -213,7 +216,7 @@ MATLAB: `Murat_unfold.m`.
 """
 function unfold_mesh(X, Y, Z, V)
     ly, lx, lz = size(X)
-    out = zeros(lx * ly * lz, 4)
+    out = zeros(float(promote_type(eltype(X), eltype(Y), eltype(Z), eltype(V))), lx * ly * lz, 4)
     idx = 0
     for i in 1:lx, j in 1:ly, k in 1:lz
         idx += 1
@@ -346,16 +349,17 @@ MATLAB: `fit(..., 'poly1', 'Robust', 'on')` (Curve Fitting Toolbox), in
 - `D`: relative convergence tolerance on the coefficients.
 """
 function robust_line_fit(x::AbstractVector, y::AbstractVector; maxiter = 50, D = 1e-6)
-    y = float.(collect(y))
+    T = float(promote_type(eltype(x), eltype(y)))
+    y = T.(y)
     n = length(x)
-    G = hcat(float.(x), ones(n))
+    G = hcat(T.(x), ones(T, n))
     np = 2
     # Leverages h from the thin QR of G; residual adjustment 1/sqrt(1 - h)
     Q = Matrix(qr(G).Q)[:, 1:np]
-    h = min.(0.9999, vec(sum(Q .^ 2, dims = 2)))
+    h = min.(T(0.9999), vec(sum(Q .^ 2, dims = 2)))
     adj = 1 ./ sqrt.(1 .- h)
-    tiny_s = 1e-6 * std(y)
-    tiny_s == 0 && (tiny_s = 1.0)
+    tiny_s = T(1e-6) * std(y)
+    tiny_s == 0 && (tiny_s = one(T))
     # Start from the ordinary least-squares fit
     p = G \ y
     res = G * p .- y
@@ -365,9 +369,9 @@ function robust_line_fit(x::AbstractVector, y::AbstractVector; maxiter = 50, D =
         # Robust scale S = MAD/0.6745 of the adjusted residuals, bisquare weights
         radj = res .* adj
         sar = sort(abs.(radj))
-        S = max(tiny_s, median(sar[np:end]) / 0.6745)
-        u = radj ./ (S * 4.685)
-        w = [abs(ui) <= 1 ? (1 - ui^2)^2 : 0.0 for ui in u]
+        S = max(tiny_s, median(sar[np:end]) / T(0.6745))
+        u = radj ./ (S * T(4.685))
+        w = [abs(ui) <= 1 ? (1 - ui^2)^2 : zero(T) for ui in u]
         all(==(0), w) && (w .= 1)
         # Weighted least squares
         p0 = p
@@ -391,14 +395,14 @@ MATLAB: `envelope` (Signal Processing Toolbox), used in `Murat_envelope.m`.
 """
 function rms_envelope(x::AbstractVector, n::Integer)
     xm = sum(x) / length(x)
-    c = [0.0; cumsum(abs2.(x .- xm))]
+    c = [zero(xm); cumsum(abs2.(x .- xm))]
     nx = length(x)
     before = iseven(n) ? n ÷ 2 - 1 : n ÷ 2
     after = n ÷ 2
-    y = similar(x, Float64)
+    y = similar(x, typeof(xm))
     for i in 1:nx
         k1, k2 = max(i - before, 1), min(i + after, nx)
-        y[i] = sqrt(max(c[k2+1] - c[k1], 0.0) / (k2 - k1 + 1))
+        y[i] = sqrt(max(c[k2+1] - c[k1], zero(xm)) / (k2 - k1 + 1))
     end
     return xm .+ y
 end
