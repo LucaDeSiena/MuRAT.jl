@@ -125,7 +125,10 @@ MATLAB: `Murat_veldicity.m`.
 """
 function murat_veldicity(xx, yy, zz, grid, pvel)
     ip, jp, kp, flag = murat_cornering(xx, yy, zz, grid)
-    flag > 0 && return 0.0, 0.0, 0.0
+    if flag > 0
+        z0 = zero(float(promote_type(eltype(pvel), typeof(xx), typeof(yy), typeof(zz))))
+        return z0, z0, z0
+    end
     xf, yf, zf, xd, yd, zd = cell_fractions(xx, yy, zz, grid, ip, jp, kp)
     xf1, yf1, zf1 = 1 - xf, 1 - yf, 1 - zf
     # Corner values: vXYZ with 0/1 = lower/upper index along x, y, z
@@ -172,7 +175,8 @@ function murat_traveling(x, y, z, grid, v, pvel, pvelm = pvel .* 1000)
     xG, yG, zG = grid.x, grid.y, grid.z
     distlim = 5 * maximum((xG[2] - xG[1], yG[2] - yG[1], zG[2] - zG[1]))
     n = length(x)
-    ta = zeros(n)
+    FT = float(promote_type(eltype(x), eltype(y), eltype(z), eltype(v), eltype(pvelm)))
+    ta = zeros(FT, n)
     ds = sqrt((x[2] - x[1])^2 + (y[2] - y[1])^2 + (z[2] - z[1])^2)
     if ds <= distlim
         # As in MATLAB: the first segment uses the mean slowness, the following
@@ -185,7 +189,7 @@ function murat_traveling(x, y, z, grid, v, pvel, pvelm = pvel .* 1000)
             ta[i] = tra
         end
     else
-        tra = 0.0
+        tra = zero(FT)
         for i in 2:n
             xd, yd, zd = x[i] - x[i-1], y[i] - y[i-1], z[i] - z[i-1]
             ds = sqrt(xd^2 + yd^2 + zd^2)
@@ -195,8 +199,9 @@ function murat_traveling(x, y, z, grid, v, pvel, pvelm = pvel .* 1000)
             ds /= is
             for j in 1:is
                 # Velocity at the midpoint of piece j
-                vp = murat_velocity(x[i-1] + (j - 0.5) * ds * xc, y[i-1] + (j - 0.5) * ds * yc,
-                                    z[i-1] + (j - 0.5) * ds * zc, grid, pvelm)
+                h = j - FT(0.5)
+                vp = murat_velocity(x[i-1] + h * ds * xc, y[i-1] + h * ds * yc, z[i-1] + h * ds * zc,
+                                    grid, pvelm)
                 tra += ds / vp
             end
             ta[i] = tra
@@ -234,7 +239,7 @@ function murat_bending!(x, y, z, grid, v, pvel)
         ddn = sqrt(dn)
         rdx, rdy, rdz = dx / ddn, dy / ddn, dz / ddn
         # Midpoint of the chord, its velocity and velocity gradient
-        xk, yk, zk = x[kk] + 0.5dx, y[kk] + 0.5dy, z[kk] + 0.5dz
+        xk, yk, zk = x[kk] + dx / 2, y[kk] + dy / 2, z[kk] + dz / 2
         vk = murat_velocity(xk, yk, zk, grid, pvel)
         vx, vy, vz = murat_veldicity(xk, yk, zk, grid, pvel)
         # Gradient component perpendicular to the tangent (bending direction)
@@ -248,7 +253,7 @@ function murat_bending!(x, y, z, grid, v, pvel)
             rvx, rvy, rvz = rvx / rvs, rvy / rvs, rvz / rvs
             # Optimal displacement rtemp along the normal (Um & Thurber formula),
             # c = mean slowness of the two neighbours
-            c = (1 / v[kkk] + 1 / v[kk]) * 0.5
+            c = (1 / v[kkk] + 1 / v[kk]) / 2
             c1 = (c * vk + 1) / (4 * c * rvs)
             rtemp = -c1 + sqrt(c1^2 + dn / (8 * c * vk))
             x[k], y[k], z[k] = xk + rvx * rtemp, yk + rvy * rtemp, zk + rvz * rtemp
@@ -288,16 +293,18 @@ function murat_tracing(ray, grid, pvel, pvelm = pvel .* 1000)
     # the mean model velocity (m/s)
     dconv = sqrt((xG[2] - xG[1])^2 + (yG[2] - yG[1])^2 + (zG[2] - zG[1])^2)
     tlim = dconv / mean(pvelm)
-    # Initial ray: source, midpoint, receiver
-    x = [ray[1, 1], (ray[1, 1] + ray[1, 2]) / 2, ray[1, 2]]
-    y = [ray[2, 1], (ray[2, 1] + ray[2, 2]) / 2, ray[2, 2]]
-    z = [ray[3, 1], (ray[3, 1] + ray[3, 2]) / 2, ray[3, 2]]
+    # Initial ray: source, midpoint, receiver (in the type of the coordinates and
+    # velocities, since the bending moves the points according to the velocity)
+    FT = float(promote_type(eltype(ray), eltype(pvel), eltype(pvelm)))
+    x = FT[ray[1, 1], (ray[1, 1] + ray[1, 2]) / 2, ray[1, 2]]
+    y = FT[ray[2, 1], (ray[2, 1] + ray[2, 2]) / 2, ray[2, 2]]
+    z = FT[ray[3, 1], (ray[3, 1] + ray[3, 2]) / 2, ray[3, 2]]
     n = 3
     # Broadcasts, not comprehensions: a closure capturing the reassigned x, y, z
     # would make them untyped (boxed)
     v = murat_velocity.(x, y, z, Ref(grid), Ref(pvel))
     ta, tra = murat_traveling(x, y, z, grid, v, pvel, pvelm)
-    ttsave = 0.0
+    ttsave = zero(tra)
     for _ in 1:maxit
         prevT = tra
         murat_bending!(x, y, z, grid, v, pvel)
@@ -315,15 +322,15 @@ function murat_tracing(ray, grid, pvel, pvelm = pvel .* 1000)
             nnew = 2n - 1
             nnew > max3 && error("Too many points, reduce them or increase max3")
             # Old points at odd indices, midpoints of consecutive points at even ones
-            refine(a) = [isodd(i) ? a[(i+1)÷2] : 0.5 * (a[i÷2] + a[i÷2+1]) for i in 1:nnew]
+            refine(a) = [isodd(i) ? a[(i+1)÷2] : (a[i÷2] + a[i÷2+1]) / 2 for i in 1:nnew]
             x, y, z = refine(x), refine(y), refine(z)
             n = nnew
             v = murat_velocity.(x, y, z, Ref(grid), Ref(pvel))
-            ta = zeros(n)
+            ta = zeros(eltype(ta), n)
         end
     end
     # As MATLAB: travel time divided by 1000 (ms -> s for the short branch)
-    return hcat(collect(1.0:n), x, y, z, ta ./ 1000)
+    return hcat(collect(FT, 1:n), x, y, z, ta ./ 1000)
 end
 
 """
@@ -353,7 +360,8 @@ node range contains its midpoint (`block = index + 1`).
 """
 function murat_segments(modv, rma)
     nBlocks = size(modv, 1)
-    lunByBlock = zeros(nBlocks)
+    FT = float(promote_type(eltype(modv), eltype(rma)))
+    lunByBlock = zeros(FT, nBlocks)
     rayCrossing = zeros(nBlocks)
     xv, yv, zv = modv[:, 1], modv[:, 2], modv[:, 3]
     lgx, lgy, lvg = maximum(xv), maximum(yv), minimum(zv)
@@ -389,7 +397,7 @@ function murat_segments(modv, rma)
     # Keep only ray points with x > 0 and y > 0 (as MATLAB), then drop repeated points
     fallr = findall((rma[:, 2] .> 0) .& (rma[:, 3] .> 0))
     if length(fallr) < 2
-        return Int[], Float64[], 0.0, Float64[], rayCrossing
+        return Int[], FT[], zero(FT), float(eltype(modv))[], rayCrossing
     end
     pts = rma[fallr, 2:4]
     step = [0.0; sqrt.(sum(diff(pts, dims = 1) .^ 2, dims = 2))[:]]
@@ -402,7 +410,7 @@ function murat_segments(modv, rma)
         segLength = sqrt(sum(abs2, dp))
         segLength == 0 && continue
         # Parameters t where the segment crosses a boundary plane, plus the end points
-        tB = [0.0, 1.0]
+        tB = [zero(FT), one(FT)]
         for (BL, d) in ((BLx, 1), (BLy, 2), (BLv, 3))
             if dp[d] != 0
                 tt = (BL .- p0[d]) ./ dp[d]
@@ -435,7 +443,7 @@ function murat_segments(modv, rma)
     end
     blocch = findall(>(0), lunByBlock)
     lunpar = lunByBlock[blocch]
-    s = isempty(blocch) ? Float64[] : 1 ./ modv[blocch, 4]
+    s = 1 ./ modv[blocch, 4]
     return blocch, lunpar, sum(lunpar), s, rayCrossing
 end
 
@@ -465,18 +473,18 @@ MATLAB: `Murat_rays.m`.
 """
 function murat_rays(modv, grid, pvel, locM, pvelm = pvel .* 1000)
     nCells = size(modv, 1)
-    Apd = zeros(nCells)
-    AQ = zeros(nCells)
     # Columns: source, receiver
     ray = reshape(locM, 3, 2)
     rma = murat_tracing(ray, grid, pvel, pvelm)
     blocch, lunpar, luntot, s, rayCrossing = murat_segments(modv, rma)
+    Apd = zeros(eltype(lunpar), nCells)
+    AQ = zeros(promote_type(eltype(lunpar), eltype(s)), nCells)
     # Lengths m -> km
     Apd[blocch] .= lunpar ./ 1000
     AQ[blocch] .= -lunpar ./ 1000 .* s
     # 100 equally spaced ray points (MATLAB round: ties away from zero); points are
     # repeated if the ray has fewer than 100
-    lrma = rma[end, 1]
+    lrma = size(rma, 1)
     idx = round.(Int, range(1, max(1, lrma), length = 100), RoundNearestTiesAway)
     return Apd, AQ, luntot, rma[idx, :], rayCrossing
 end
