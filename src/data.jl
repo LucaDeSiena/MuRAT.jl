@@ -61,6 +61,7 @@ function murat_data(m::Murat)
     gridStepZ = (modv[2, 3] - modv[1, 3]) / 2
     step = (g.gridStepX / 2, g.gridStepY / 2, gridStepZ)
     modvQc = hcat(modv[:, 1] .+ step[1], modv[:, 2] .+ step[2], modv[:, 3] .+ step[3])
+    axesQc = grid_axes(modvQc)
 
     # Outputs: one row per trace; NaN stays where the trace is rejected
     locationDeg = zeros(nData, 6)
@@ -129,23 +130,23 @@ function murat_data(m::Murat)
         else
             Qc, unc = murat_qc(cf, sp, cStart, cEnd, tC1, srate, s.QcMeasurement)
             if doRays
-                kern(T) = murat_kernels(T, locM[1:3], locM[4:6], modvQc, s.averageVelocityS,
-                                        s.kernelTreshold, s.albedo, s.iExtinctionLength,
-                                        s.lapseTimeMethod)
+                kern(T) = kernels_with_axes(T, locM[1:3], locM[4:6], modvQc, s.averageVelocityS,
+                                            s.kernelTreshold, s.albedo, s.iExtinctionLength,
+                                            s.lapseTimeMethod)
                 if s.kernelType == "differential"
                     # MuRAT 4.0: kernels at the start and at the end of the coda window
-                    KS, rS = kern(tC)
-                    KE, rE = kern(tC .+ s.codaWindow)
+                    KS, rS, aS = kern(tC)
+                    KE, rE, aE = kern(tC .+ s.codaWindow)
                     for j in 1:nCF
                         inversionMatrixQc[i, :, j] .=
-                            murat_coda_matrix_differential(modvQc, view(KS, :, j), rS,
-                                                           view(KE, :, j), rE)
+                            coda_matrix_row_differential(view(KS, :, j), rS, aS,
+                                                         view(KE, :, j), rE, aE, axesQc)
                     end
                 else
                     # MuRAT 3: one kernel, at the middle of the coda window
-                    K, r = kern(tC .+ s.codaWindow / 2)
+                    K, _, aK = kern(tC .+ s.codaWindow / 2)
                     for j in 1:nCF
-                        inversionMatrixQc[i, :, j] .= murat_coda_matrix(modvQc, view(K, :, j), r)
+                        inversionMatrixQc[i, :, j] .= coda_matrix_row(view(K, :, j), aK, axesQc)
                     end
                 end
                 # Qc matrix rows of the first trace, for the kernel figure
