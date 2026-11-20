@@ -371,6 +371,20 @@ function murat_segments(modv, rma)
     BLx = matlab_colon(lgx1, dsx, lgx1 + mn1)
     BLy = matlab_colon(lgy1, dsy, lgy1 + mn1)
     BLv = matlab_colon(lvg1, dsz, lvg)
+    # Grid vectors (x, y increasing, z decreasing) and the other cell bound along
+    # each axis; if modv is their full product in list order, the cell search below
+    # can be done per axis (same first match as the linear search)
+    xa, ya, za = xv[1:passox:end], yv[1:passoy:passox], zv[1:passoy]
+    xa1, ya1, za1 = xa .+ dsx, ya .+ dsy, za .+ dsz
+    product = modv[:, 1:3] == unfold_xyz(xa, ya, za) &&
+              all(diff(xa) .> 0) && all(diff(ya) .> 0) && all(diff(za) .< 0)
+    # First index i with a[i] <= q < a1[i] (a increasing), 0 if none; lt = < compares
+    # as the linear search does (isless would order -0.0 before 0.0)
+    first_up(a, a1, q) = (i = searchsortedlast(a1, q, lt = <) + 1;
+                          i <= searchsortedlast(a, q, lt = <) ? i : 0)
+    # First index k with a1[k] <= q < a[k] (a decreasing), 0 if none
+    first_down(a, a1, q) = (k = searchsortedfirst(a1, q, lt = <, rev = true);
+                            k < searchsortedfirst(a, q, lt = <, rev = true) ? k : 0)
 
     # Keep only ray points with x > 0 and y > 0 (as MATLAB), then drop repeated points
     fallr = findall((rma[:, 2] .> 0) .& (rma[:, 3] .> 0))
@@ -404,8 +418,13 @@ function murat_segments(modv, rma)
             # First node whose cell range [x, x+dsx) × [y, y+dsy) × [z+dsz, z)
             # contains the piece midpoint
             pm = p0 .+ (t0 + t1) / 2 .* dp
-            idx = findfirst(b -> xv[b] <= pm[1] < xv[b] + dsx && yv[b] <= pm[2] < yv[b] + dsy &&
-                                 zv[b] + dsz <= pm[3] < zv[b], 1:nBlocks)
+            if product
+                ix, iy, iz = first_up(xa, xa1, pm[1]), first_up(ya, ya1, pm[2]), first_down(za, za1, pm[3])
+                idx = ix == 0 || iy == 0 || iz == 0 ? nothing : (ix - 1) * passox + (iy - 1) * passoy + iz
+            else
+                idx = findfirst(b -> xv[b] <= pm[1] < xv[b] + dsx && yv[b] <= pm[2] < yv[b] + dsy &&
+                                     zv[b] + dsz <= pm[3] < zv[b], 1:nBlocks)
+            end
             idx === nothing && continue
             # MuRAT quirk kept on purpose: length assigned to the next row of modv
             block = idx + 1
