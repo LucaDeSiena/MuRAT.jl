@@ -41,8 +41,8 @@ Traces that fail the coda-length or travel-time checks keep NaN measurements
   of central frequencies, nModel = grid cells): `m.rays` (locations in degrees
   and m, nData × 6; travel time pick - origin, s; ray length, m;
   ray points for plotting, 100 × 5 × nData; hit count per cell), `m.PD`
-  (peak delay, s, nData × nFreq; matrix nData × nModel), `m.Q` (energy
-  ratios, nData × nFreq; matrix nData × nModel), `m.Qc` (inverse Qc and
+  (peak delay, s, nData × nFreq; sparse matrix nData × nModel), `m.Q` (energy
+  ratios, nData × nFreq; sparse matrix nData × nModel), `m.Qc` (inverse Qc and
   uncertainty, nData × nFreq; lapse time of coda start, s; matrix
   nData × nModel × nFreq), `m.grid.modvQc`. `murat_selection` then reduces
   these to one row per recording and adds the retained-data masks.
@@ -77,14 +77,14 @@ function murat_data(m::Murat)
     energyRatioCNo = fill(NaN, nData, nCF)
     raysPlot = zeros(100, 5, nData)
     tCoda = zeros(nData, nCF)
-    inversionMatrixPD = zeros(nData, nModel)
-    inversionMatrixQ = zeros(nData, nModel)
+    # Ray rows of the peak-delay and Q matrices, one slot per trace: (crossed cells,
+    # peak-delay values, Q values, hit counts); assembled as sparse after the loop
+    rayRows = Vector{Any}(nothing, nData)
     inversionMatrixQc = zeros(nData, nModel, nCF)
-    rayCrossing = zeros(nData, nModel)
     rejected = fill(false, nData)
     firstKernel = Ref{Any}(nothing)
 
-    # Traces are independent: each thread writes only row i of the outputs, so no
+    # Traces are independent: each thread writes only row (slot) i of the outputs, so no
     # locking is needed; `done` is an atomic counter for the progress message
     s.kernelType in ("differential", "middle") ||
         error("kernelType must be \"differential\" or \"middle\", not \"$(s.kernelType)\"")
@@ -108,11 +108,10 @@ function murat_data(m::Murat)
         doRays = recognize_components(i, s.components)
         if doRays
             Apd, AQ, luntot, rplot, rc = murat_rays(modv, g.gridPropagation, g.pvel, locM, pvelm)
-            inversionMatrixPD[i, :] .= Apd
-            inversionMatrixQ[i, :] .= AQ
+            cells = findall((Apd .!= 0) .| (AQ .!= 0) .| (rc .!= 0))
+            rayRows[i] = (cells, Apd[cells], AQ[cells], rc[cells])
             totalLengthRay[i] = luntot
             raysPlot[:, :, i] .= rplot
-            rayCrossing[i, :] .= rc
         end
 
         # Coda window; with lapseTimeMethod "Peak" tC is per frequency, and the first
@@ -167,13 +166,29 @@ function murat_data(m::Murat)
         mod(k, 100) == 0 && println("Waveform number is $k")
     end
 
-    # Store per-trace results; rayCrossing becomes the total hit count per cell
+    # Sparse nData × nModel peak-delay and Q matrices (a ray crosses few cells) and
+    # total hit count per cell
+    rows, cols, valsPD, valsQ = Int[], Int[], Float64[], Float64[]
+    rayCrossing = zeros(nModel)
+    for (i, r) in enumerate(rayRows)
+        r === nothing && continue
+        cells, apd, aq, rc = r
+        append!(rows, fill(i, length(cells)))
+        append!(cols, cells)
+        append!(valsPD, apd)
+        append!(valsQ, aq)
+        rayCrossing[cells] .+= rc
+    end
+    inversionMatrixPD = sparse(rows, cols, valsPD, nData, nModel)
+    inversionMatrixQ = sparse(rows, cols, valsQ, nData, nModel)
+
+    # Store per-trace results
     m.rays.locationsDeg = locationDeg
     m.rays.locationsM = locationM
     m.rays.theoreticalTime = theoreticalTime
     m.rays.totalLengthRay = totalLengthRay
     m.rays.raysPlot = raysPlot
-    m.rays.rayCrossing = vec(sum(rayCrossing, dims = 1))
+    m.rays.rayCrossing = rayCrossing
     m.PD.peakDelay = peakDelay
     m.PD.inversionMatrixPeakDelay = inversionMatrixPD
     m.Q.inversionMatrixQ = inversionMatrixQ

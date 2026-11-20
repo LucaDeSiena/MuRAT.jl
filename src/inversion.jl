@@ -524,7 +524,8 @@ function murat_inversion(m::Murat; seed = 0)
         # (traces retained for both Q and Qc, because coda normalization uses Qc)
         rcq, rtq = rcQ[:, k], retainQ[:, k]
         keep = rtq .& rtqc
-        A_k = A_i[keep, rcq]
+        # Dense block: the SVD of the L-curve needs it anyway
+        A_k = Matrix(A_i[keep, rcq])
         Qc_k = Qm[keep, k]
         l = luntot[keep] ./ 1000
         time0_k = time0[keep]

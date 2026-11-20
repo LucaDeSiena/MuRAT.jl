@@ -301,7 +301,7 @@ function murat_selection(m::Murat)
     tCoda = tCoda[idx, :]
     locationsDeg = locationsDeg[idx, :]
     raysplot = raysplot[:, :, idx]
-    Ac = Ac[idx, :, :]
+    components == 1 || (Ac = Ac[idx, :, :])   # all rows kept with one component: no copy
     Apd = Apd[idx, :]
     A = A[idx, :]
     if components > 1
