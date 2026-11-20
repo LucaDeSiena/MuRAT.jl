@@ -298,9 +298,14 @@ function murat_qc(cf, sp, cStart, cEnd, tCoda, srate, method)
             L = matlab_colon(tCoda + 0.5, 1, tCoda + size(blk, 2) - 0.5)
             c = 2π * cf_i
             E = zeros(length(QVALUES_NONLINEAR))
+            # Buffers reused for every trial (same arithmetic as allocating ones)
+            Lp = L .^ -1.5
+            pred = similar(L)
+            misfit = similar(dObserved)
             for (q, Qv) in enumerate(QVALUES_NONLINEAR)
-                pred = L .^ -1.5 .* exp.(-c .* L .* Qv)
-                E[q] = sum(abs.(dObserved .- pred[1:end-1] ./ pred[end]))
+                pred .= Lp .* exp.(-c .* L .* Qv)
+                misfit .= abs.(dObserved .- view(pred, 1:length(pred)-1) ./ pred[end])
+                E[q] = sum(misfit)
             end
             Emin, idx = findmin(E)
             fitQ = QVALUES_NONLINEAR[idx]
