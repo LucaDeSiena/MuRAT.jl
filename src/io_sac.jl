@@ -150,11 +150,11 @@ function test_data(files, originTime, PTime, STime)
         p = sac_time(h, PTime)
         s = sac_time(h, STime)
         o == SAC_UNDEF && (origMissing = true)
-        p == SAC_UNDEF && error("There is a missing P value, check $f!")
+        p == SAC_UNDEF && error("There is a missing P value, check $(f)!")
         s == SAC_UNDEF && (sMissing = true)
         for (v, what) in ((h.evla, "event"), (h.evlo, "event"), (h.evdp, "event"),
                           (h.stla, "station"), (h.stlo, "station"), (h.stel, "station"))
-            v == SAC_UNDEF && error("There is a missing $what coordinate, check $f!")
+            v == SAC_UNDEF && error("There is a missing $what coordinate, check $(f)!")
         end
         table[i] = (Names = f, Origin = o == SAC_UNDEF ? missing : o, P = p,
                     S = s == SAC_UNDEF ? missing : s, EvLat = h.evla, EvLon = h.evlo,

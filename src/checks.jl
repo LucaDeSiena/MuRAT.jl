@@ -13,8 +13,8 @@ const OUTPUT_FOLDERS = ["", "Rays", "Kernels", "Tests", "Tests/PeakDelay", "Test
 `Murat_checks`: prepares the output folders, reads and checks the SAC
 headers, builds the inversion grid and the velocity models.
 
-An existing output folder `label` is moved to `label_old` (replacing a
-previous `label_old`).
+An existing output folder `label` is moved to the first free name among
+`label_old`, `label_old_2`, `label_old_3`, ... (nothing is deleted, as in MuRAT 4.1).
 MATLAB: `Murat_checks.m`. Differences: derived settings are stored in `m.grid` (MATLAB
 adds them to `Murat.input`); header times are stored as field names (`"a"`), not as
 `"SAChdr.times.a"`; the header table is a tab-separated `Tests/DataHeaders.txt`
@@ -40,7 +40,11 @@ function murat_checks(input::MuratInput)
     # Output folders
     if isdir(s.label)
         old = s.label * "_old"
-        isdir(old) && rm(old, recursive = true)
+        k = 1
+        while ispath(old)
+            k += 1
+            old = s.label * "_old_$k"
+        end
         mv(s.label, old)
         @info "Folder \"$(s.label)\" found: moved to \"$old\""
     end

@@ -78,7 +78,7 @@ function murat_data(m::Murat)
     inversionMatrixQ = zeros(nData, nModel)
     inversionMatrixQc = zeros(nData, nModel, nCF)
     rayCrossing = zeros(nData, nModel)
-    rejected = falses(nData)
+    rejected = fill(false, nData)
     firstKernel = Ref{Any}(nothing)
 
     # Traces are independent: each thread writes only row i of the outputs, so no
