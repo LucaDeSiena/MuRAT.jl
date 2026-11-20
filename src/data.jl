@@ -32,6 +32,10 @@ kernels at the start and at the end of the coda window (`murat_coda_matrix_diffe
 
 Traces that fail the coda-length or travel-time checks keep NaN measurements
 (and zero Qc matrix rows); their count is printed as a percentage at the end.
+A trace whose processing throws an error (unreadable file, pick outside the trace,
+coda window before its start, ...) is reported with a warning and rejected too, with
+zero ray data and matrix rows; if it is the first component of a
+2- or 3-component recording, the other components are rejected as well.
 
 # Arguments
 - `m`: `Murat` container after `murat_checks` (uses `m.input` and `m.grid`).
@@ -89,81 +93,112 @@ function murat_data(m::Murat)
     s.kernelType in ("differential", "middle") ||
         error("kernelType must be \"differential\" or \"middle\", not \"$(s.kernelType)\"")
     done = Threads.Atomic{Int}(0)
+    failed = zeros(Bool, nData)
     Threads.@threads for i in 1:nData
-        hdr = g.sacHeader[i]
-        t, data, _ = read_sac(files[i])
-        srate = 1 / hdr.delta
-        sp = murat_envelope(cf, data, srate, s.envelopeSmoothTime)
-        # Locations, pick (sample, time, velocity), origin time and peak delay
+        try
+            hdr = g.sacHeader[i]
+            # Locations first (header only), so that they are kept if the trace fails
+            locDeg, locM = murat_location(s.origin, hdr)
+            locationDeg[i, :] .= locDeg
+            t, data, _ = read_sac(files[i])
+            srate = 1 / hdr.delta
+            sp = murat_envelope(cf, data, srate, s.envelopeSmoothTime)
+            # Pick (sample, time, velocity), origin time and peak delay
+            cursorPick, pktime, v = murat_picking(t, g.PTime, g.STime, s.POrS,
+                                                  s.averageVelocityP, s.averageVelocityS, srate, hdr, files[i])
+            theo, originTime = murat_origin_time(pktime, g.originTime, v, locM, hdr, i)
+            cursorPD = murat_peak_delay_check(t, cursorPick, s.maximumPeakDelay, srate)
+            pd = murat_peak_delay(sp, cursorPick, srate, cursorPD)
 
-        locDeg, locM = murat_location(s.origin, hdr)
-        locationDeg[i, :] .= locDeg
-        cursorPick, pktime, v = murat_picking(t, g.PTime, g.STime, s.POrS,
-                                              s.averageVelocityP, s.averageVelocityS, srate, hdr, files[i])
-        theo, originTime = murat_origin_time(pktime, g.originTime, v, locM, hdr, i)
-        cursorPD = murat_peak_delay_check(t, cursorPick, s.maximumPeakDelay, srate)
-        pd = murat_peak_delay(sp, cursorPick, srate, cursorPD)
-
-        # Ray tracing only on the first component of each recording
-        doRays = recognize_components(i, s.components)
-        if doRays
-            Apd, AQ, luntot, rplot, rc = murat_rays(modv, g.gridPropagation, g.pvel, locM, pvelm)
-            cells = findall((Apd .!= 0) .| (AQ .!= 0) .| (rc .!= 0))
-            rayRows[i] = (cells, Apd[cells], AQ[cells], rc[cells])
-            totalLengthRay[i] = luntot
-            raysPlot[:, :, i] .= rplot
-        end
-
-        # Coda window; with lapseTimeMethod "Peak" tC is per frequency, and the first
-        # value gives the window samples and the lapse time used for Qc
-        tC, cStart, cEnd = murat_coda_check(originTime, pktime, srate, s.startLapseTime,
-                                            s.codaWindow, t, pd, s.lapseTimeMethod)
-        cStart, cEnd, tC1 = first(cStart), first(cEnd), first(tC)
-        locationM[i, :] .= locM
-        theoreticalTime[i] = theo
-        tCoda[i, :] .= tC
-
-        # Reject the trace if the coda window is cut by the end of the trace or the
-        # pick-origin travel time is outside [mintravel, maxtravel] (s)
-        if (cEnd - cStart) < s.codaWindow * srate - 2 ||
-           (pktime - originTime) > s.maxtravel || (pktime - originTime) < s.mintravel
-            rejected[i] = true
-        else
-            Qc, unc = murat_qc(cf, sp, cStart, cEnd, tC1, srate, s.QcMeasurement)
+            # Ray tracing only on the first component of each recording
+            doRays = recognize_components(i, s.components)
             if doRays
-                kern(T) = kernels_with_axes(T, locM[1:3], locM[4:6], modvQc, s.averageVelocityS,
-                                            s.kernelTreshold, s.albedo, s.iExtinctionLength,
-                                            s.lapseTimeMethod)
-                if s.kernelType == "differential"
-                    # MuRAT 4.0: kernels at the start and at the end of the coda window
-                    KS, rS, aS = kern(tC)
-                    KE, rE, aE = kern(tC .+ s.codaWindow)
-                    for j in 1:nCF
-                        inversionMatrixQc[i, :, j] .=
-                            coda_matrix_row_differential(view(KS, :, j), rS, aS,
-                                                         view(KE, :, j), rE, aE, axesQc)
-                    end
-                else
-                    # MuRAT 3: one kernel, at the middle of the coda window
-                    K, _, aK = kern(tC .+ s.codaWindow / 2)
-                    for j in 1:nCF
-                        inversionMatrixQc[i, :, j] .= coda_matrix_row(view(K, :, j), aK, axesQc)
-                    end
-                end
-                # Qc matrix rows of the first trace, for the kernel figure
-                i == 1 && (firstKernel[] = (A = inversionMatrixQc[i, :, :], type = s.kernelType))
+                Apd, AQ, luntot, rplot, rc = murat_rays(modv, g.gridPropagation, g.pvel, locM, pvelm)
+                cells = findall((Apd .!= 0) .| (AQ .!= 0) .| (rc .!= 0))
+                rayRows[i] = (cells, Apd[cells], AQ[cells], rc[cells])
+                totalLengthRay[i] = luntot
+                raysPlot[:, :, i] .= rplot
             end
-            # Direct-to-coda and coda-to-noise energy ratios (coda-normalization method)
-            ePS, eCN = murat_body(s.bodyWindow, s.startNoise, srate, sp, cursorPick, cStart, cEnd)
-            peakDelay[i, :] .= pd
-            inverseQc[i, :] .= Qc
-            uncertaintyQc[i, :] .= unc
-            energyRatioBCo[i, :] .= ePS
-            energyRatioCNo[i, :] .= eCN
+
+            # Coda window; with lapseTimeMethod "Peak" tC is per frequency, and the first
+            # value gives the window samples and the lapse time used for Qc
+            tC, cStart, cEnd = murat_coda_check(originTime, pktime, srate, s.startLapseTime,
+                                                s.codaWindow, t, pd, s.lapseTimeMethod)
+            cStart, cEnd, tC1 = first(cStart), first(cEnd), first(tC)
+            locationM[i, :] .= locM
+            theoreticalTime[i] = theo
+            tCoda[i, :] .= tC
+
+            # Reject the trace if the coda window is cut by the end of the trace or the
+            # pick-origin travel time is outside [mintravel, maxtravel] (s)
+            if (cEnd - cStart) < s.codaWindow * srate - 2 ||
+               (pktime - originTime) > s.maxtravel || (pktime - originTime) < s.mintravel
+                rejected[i] = true
+            else
+                Qc, unc = murat_qc(cf, sp, cStart, cEnd, tC1, srate, s.QcMeasurement)
+                if doRays
+                    kern(T) = kernels_with_axes(T, locM[1:3], locM[4:6], modvQc, s.averageVelocityS,
+                                                s.kernelTreshold, s.albedo, s.iExtinctionLength,
+                                                s.lapseTimeMethod)
+                    if s.kernelType == "differential"
+                        # MuRAT 4.0: kernels at the start and at the end of the coda window
+                        KS, rS, aS = kern(tC)
+                        KE, rE, aE = kern(tC .+ s.codaWindow)
+                        for j in 1:nCF
+                            inversionMatrixQc[i, :, j] .=
+                                coda_matrix_row_differential(view(KS, :, j), rS, aS,
+                                                             view(KE, :, j), rE, aE, axesQc)
+                        end
+                    else
+                        # MuRAT 3: one kernel, at the middle of the coda window
+                        K, _, aK = kern(tC .+ s.codaWindow / 2)
+                        for j in 1:nCF
+                            inversionMatrixQc[i, :, j] .= coda_matrix_row(view(K, :, j), aK, axesQc)
+                        end
+                    end
+                    # Qc matrix rows of the first trace, for the kernel figure
+                    i == 1 && (firstKernel[] = (A = inversionMatrixQc[i, :, :], type = s.kernelType))
+                end
+                # Direct-to-coda and coda-to-noise energy ratios (coda-normalization method)
+                ePS, eCN = murat_body(s.bodyWindow, s.startNoise, srate, sp, cursorPick, cStart, cEnd)
+                peakDelay[i, :] .= pd
+                inverseQc[i, :] .= Qc
+                uncertaintyQc[i, :] .= unc
+                energyRatioBCo[i, :] .= ePS
+                energyRatioCNo[i, :] .= eCN
+            end
+        catch err
+            err isa InterruptException && rethrow()
+            # A failing trace (unreadable file, pick outside the trace, coda window
+            # before its start, ...) is reported and skipped like a rejected one:
+            # what it wrote before failing is reset, except its location in degrees
+            # (murat_declustering identifies the recordings by their distinct locations)
+            @warn "Skipping $(files[i]): $(sprint(showerror, err))"
+            rejected[i] = failed[i] = true
+            rayRows[i] = nothing
+            for a in (locationM, theoreticalTime, totalLengthRay, tCoda)
+                selectdim(a, 1, i) .= 0
+            end
+            raysPlot[:, :, i] .= 0
+            inversionMatrixQc[i, :, :] .= 0
+            for a in (peakDelay, inverseQc, uncertaintyQc, energyRatioBCo, energyRatioCNo)
+                a[i, :] .= NaN
+            end
+            i == 1 && (firstKernel[] = nothing)
         end
         # Progress every 100 traces (counts finished traces, not the index i)
         k = Threads.atomic_add!(done, 1) + 1
         mod(k, 100) == 0 && println("Waveform number is $k")
+    end
+
+    # A recording whose first component failed has no ray: skip its other components
+    for i in findall(failed)
+        recognize_components(i, s.components) || continue
+        group = i:min(i + s.components - 1, nData)
+        rejected[group] .= true
+        for a in (peakDelay, inverseQc, uncertaintyQc, energyRatioBCo, energyRatioCNo)
+            a[group, :] .= NaN
+        end
     end
 
     # Sparse nData × nModel peak-delay and Q matrices (a ray crosses few cells) and
