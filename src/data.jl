@@ -191,6 +191,7 @@ function murat_data(m::Murat)
         mod(k, 100) == 0 && println("Waveform number is $k")
     end
 
+    all(failed) && error("All traces failed (see the warnings above)")
     # A recording whose first component failed has no ray: skip its other components
     for i in findall(failed)
         recognize_components(i, s.components) || continue
