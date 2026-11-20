@@ -62,6 +62,8 @@ function murat_data(m::Murat)
     step = (g.gridStepX / 2, g.gridStepY / 2, gridStepZ)
     modvQc = hcat(modv[:, 1] .+ step[1], modv[:, 2] .+ step[2], modv[:, 3] .+ step[3])
     axesQc = grid_axes(modvQc)
+    # Propagation model in m/s, used by the ray tracing
+    pvelm = g.pvel .* 1000
 
     # Outputs: one row per trace; NaN stays where the trace is rejected
     locationDeg = zeros(nData, 6)
@@ -105,7 +107,7 @@ function murat_data(m::Murat)
         # Ray tracing only on the first component of each recording
         doRays = recognize_components(i, s.components)
         if doRays
-            Apd, AQ, luntot, rplot, rc = murat_rays(modv, g.gridPropagation, g.pvel, locM)
+            Apd, AQ, luntot, rplot, rc = murat_rays(modv, g.gridPropagation, g.pvel, locM, pvelm)
             inversionMatrixPD[i, :] .= Apd
             inversionMatrixQ[i, :] .= AQ
             totalLengthRay[i] = luntot

@@ -145,7 +145,7 @@ function murat_veldicity(xx, yy, zz, grid, pvel)
 end
 
 """
-    murat_traveling(x, y, z, grid, v, pvel) -> (ta, tra)
+    murat_traveling(x, y, z, grid, v, pvel, pvelm = pvel .* 1000) -> (ta, tra)
 
 Cumulative travel time along the ray polyline (`x`, `y`, `z`), used by
 `murat_tracing` to decide when the pseudo-bending has converged.
@@ -155,19 +155,20 @@ Two branches, chosen from the length of the FIRST segment only:
 - short segments (≤ 5 propagation cells): time from the velocities `v` at the ray
   points (km/s) and lengths in m, so the time is in ms;
 - long segments: each segment is split into pieces ≤ 5 cells and the velocity is
-  sampled at their midpoints from `pvel` converted to m/s, so the time is in s.
+  sampled at their midpoints from `pvelm` (m/s), so the time is in s.
 
 # Arguments
 - `x`, `y`, `z`: ray point coordinates in m (vectors of length n ≥ 2).
 - `grid`: propagation grid (see `murat_cornering`).
 - `v`: velocity at each ray point (km/s), from `murat_velocity`.
 - `pvel`: propagation velocity model (ny, nx, nz), km/s.
+- `pvelm`: the same model in m/s (`murat_data` computes it once per run).
 
 # Returns
 - `ta`: cumulative travel time at each point (`ta[1] = 0`), length n.
 - `tra`: total travel time (= `ta[end]`).
 """
-function murat_traveling(x, y, z, grid, v, pvel)
+function murat_traveling(x, y, z, grid, v, pvel, pvelm = pvel .* 1000)
     xG, yG, zG = grid.x, grid.y, grid.z
     distlim = 5 * maximum((xG[2] - xG[1], yG[2] - yG[1], zG[2] - zG[1]))
     n = length(x)
@@ -184,8 +185,6 @@ function murat_traveling(x, y, z, grid, v, pvel)
             ta[i] = tra
         end
     else
-        # km/s -> m/s
-        pvelm = pvel .* 1000
         tra = 0.0
         for i in 2:n
             xd, yd, zd = x[i] - x[i-1], y[i] - y[i-1], z[i] - z[i-1]
@@ -260,7 +259,7 @@ function murat_bending!(x, y, z, grid, v, pvel)
 end
 
 """
-    murat_tracing(ray, grid, pvel) -> rma (n × 5)
+    murat_tracing(ray, grid, pvel, pvelm = pvel .* 1000) -> rma (n × 5)
 
 Minimum-time path between source (`ray[:,1]`) and receiver (`ray[:,2]`) by
 pseudo-bending. Starts from the straight segment (3 points), bends it repeatedly
@@ -273,33 +272,36 @@ MATLAB: `Murat_tracing.m`.
 - `ray`: 3 × 2 matrix, columns = source and receiver `[x; y; z]` in m.
 - `grid`: propagation grid (see `murat_cornering`).
 - `pvel`: propagation velocity model (ny, nx, nz), km/s.
+- `pvelm`: the same model in m/s (`murat_data` computes it once per run).
 
 # Returns
 - `rma`: n × 5 matrix `[index x y z time]` per ray point; x, y, z in m, time =
   cumulative travel time from `murat_traveling` divided by 1000 (s when the short
   branch of `murat_traveling` is used).
 """
-function murat_tracing(ray, grid, pvel)
+function murat_tracing(ray, grid, pvel, pvelm = pvel .* 1000)
     maxit = 100
     # Maximum number of ray points (30 × 10000 in MATLAB)
     max3 = 3 * 10000
     xG, yG, zG = grid.x, grid.y, grid.z
     # dconv: diagonal of one propagation cell (m); tlim: time to cross it (s) at
-    # the mean model velocity (pvel in km/s -> m/s)
+    # the mean model velocity (m/s)
     dconv = sqrt((xG[2] - xG[1])^2 + (yG[2] - yG[1])^2 + (zG[2] - zG[1])^2)
-    tlim = dconv / mean(pvel .* 1000)
+    tlim = dconv / mean(pvelm)
     # Initial ray: source, midpoint, receiver
     x = [ray[1, 1], (ray[1, 1] + ray[1, 2]) / 2, ray[1, 2]]
     y = [ray[2, 1], (ray[2, 1] + ray[2, 2]) / 2, ray[2, 2]]
     z = [ray[3, 1], (ray[3, 1] + ray[3, 2]) / 2, ray[3, 2]]
     n = 3
-    v = [murat_velocity(x[i], y[i], z[i], grid, pvel) for i in 1:n]
-    ta, tra = murat_traveling(x, y, z, grid, v, pvel)
+    # Broadcasts, not comprehensions: a closure capturing the reassigned x, y, z
+    # would make them untyped (boxed)
+    v = murat_velocity.(x, y, z, Ref(grid), Ref(pvel))
+    ta, tra = murat_traveling(x, y, z, grid, v, pvel, pvelm)
     ttsave = 0.0
     for _ in 1:maxit
         prevT = tra
         murat_bending!(x, y, z, grid, v, pvel)
-        ta, tra = murat_traveling(x, y, z, grid, v, pvel)
+        ta, tra = murat_traveling(x, y, z, grid, v, pvel, pvelm)
         # Bending no longer reduces the travel time significantly
         if prevT - tra < tlim
             # Converged if the time is stable since the last refinement and the
@@ -316,7 +318,7 @@ function murat_tracing(ray, grid, pvel)
             refine(a) = [isodd(i) ? a[(i+1)÷2] : 0.5 * (a[i÷2] + a[i÷2+1]) for i in 1:nnew]
             x, y, z = refine(x), refine(y), refine(z)
             n = nnew
-            v = [murat_velocity(x[i], y[i], z[i], grid, pvel) for i in 1:n]
+            v = murat_velocity.(x, y, z, Ref(grid), Ref(pvel))
             ta = zeros(n)
         end
     end
@@ -419,7 +421,7 @@ function murat_segments(modv, rma)
 end
 
 """
-    murat_rays(modv, grid, pvel, locM) -> (Apd, AQ, luntot, rplot, rayCrossing)
+    murat_rays(modv, grid, pvel, locM, pvelm = pvel .* 1000) -> (Apd, AQ, luntot, rplot, rayCrossing)
 
 Traces the ray of one source-station pair (`murat_tracing`) and measures its
 length in each inversion cell (`murat_segments`) to build that pair's rows of the
@@ -432,6 +434,7 @@ MATLAB: `Murat_rays.m`.
 - `grid`: propagation grid (see `murat_cornering`).
 - `pvel`: propagation velocity model (ny, nx, nz), km/s.
 - `locM`: `[xs ys zs xr yr zr]`, source then receiver coordinates in m.
+- `pvelm`: `pvel` in m/s (`murat_data` computes it once per run).
 
 # Returns
 - `Apd`: peak-delay matrix row, ray length per cell in km (length nModel).
@@ -441,13 +444,13 @@ MATLAB: `Murat_rays.m`.
 - `rplot`: 100 × 5 subsample of the ray `[index x y z time]` for plotting.
 - `rayCrossing`: hit count per cell (length nModel).
 """
-function murat_rays(modv, grid, pvel, locM)
+function murat_rays(modv, grid, pvel, locM, pvelm = pvel .* 1000)
     nCells = size(modv, 1)
     Apd = zeros(nCells)
     AQ = zeros(nCells)
     # Columns: source, receiver
     ray = reshape(locM, 3, 2)
-    rma = murat_tracing(ray, grid, pvel)
+    rma = murat_tracing(ray, grid, pvel, pvelm)
     blocch, lunpar, luntot, s, rayCrossing = murat_segments(modv, rma)
     # Lengths m -> km
     Apd[blocch] .= lunpar ./ 1000
