@@ -219,7 +219,9 @@ function murat_coda_check(originTime, pktime, srate, tCm, tWm, t, peakDelay, met
     elseif method == "Constant"
         tCm
     elseif method == "Travel"
-        originTime + tCm * pk_rel
+        # Lapse time from the origin, as for the other methods (MuRAT 4.1; 4.0 added
+        # the origin time here and again below)
+        tCm * pk_rel
     else
         error("Unknown peak-delay method")
     end

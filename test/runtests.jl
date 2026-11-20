@@ -37,6 +37,42 @@ using Random
         @test MuRAT.unfold_field(V) == v
         X, Y, Z = MuRAT.meshgrid3(x, y, z)
         @test MuRAT.unfold_mesh(X, Y, Z, V)[:, 4] == v
+        # Axes with a single node (MATLAB TestUnfoldXYZ): kernel grids at short lapse times
+        for (x, y, z) in (([5.0], [10.0, 20], [-1.0, -2]), ([1.0, 2], [72.0], [-1.0, -2, -3]),
+                          ([1.0, 2], [10.0, 20, 30], [-7.0]), ([1.0], [2.0], [3.0]))
+            @test MuRAT.unfold_xyz(x, y, z) ==
+                  reduce(vcat, [[a b c] for a in x for b in y for c in z])
+        end
+    end
+
+    @testset "example inputs" begin
+        # MATLAB TestInputMethods: the examples use an inversion method that exists
+        for f in ("input_MSH.jl", "input_Toba.jl", "input_Romania.jl")
+            input = include(joinpath(pkgdir(MuRAT), "examples", f))
+            @test input isa MuratInput && input.inversionMethod == "Tikhonov"
+        end
+    end
+
+    @testset "envelope smoothing time" begin
+        # MATLAB TestEnvelope
+        data = randn(Random.MersenneTwister(1), 2000)
+        sp = murat_envelope([3.0, 6.0], data, 100.0, 1.0)
+        @test size(sp) == (2000, 2) && all(>=(0), sp)
+        @test murat_envelope([3.0, 6.0], data, 100.0, 0.25) != sp
+    end
+
+    @testset "coda window" begin
+        # MATLAB TestCodaCheck: the window starts at the lapse time from the origin,
+        # also with a non-zero origin time (4.0 added it twice for "Travel")
+        t = collect(0:1/50:180)
+        pick, tCm, tWm, pd = 8.0, 1.5, 30.0, 2.0
+        for o in (0.0, 30.0), (method, lapse) in (("Travel", tCm * pick), ("Constant", tCm),
+                                                  ("Peak", pick + pd))
+            tC, c0, c1 = MuRAT.murat_coda_check(o, o + pick, 50.0, tCm, tWm, t, [pd], method)
+            @test first(tC) ≈ lapse
+            @test t[first(c0)] ≈ o + lapse atol = 3 / 50
+            @test t[first(c1)] - t[first(c0)] ≈ tWm atol = 2 / 50
+        end
     end
 
     @testset "geodesy" begin
