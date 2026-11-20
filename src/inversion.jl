@@ -15,8 +15,8 @@ Lipschitz constant started from a random vector.
 This is the solver behind every Tikhonov inversion in MuRAT (Qc, Q and the
 synthetic tests). MATLAB: `Murat_tikhonov_nonneg_fista.m` with the identity
 regularizer (L = I), which is the only one MuRAT uses; MATLAB passes function
-handles for A, A', L, L', here `A` is a matrix (dense or sparse) and A'A is formed
-once, which changes the result only by rounding.
+handles for A, A', L, L', here `A` is a matrix (dense or sparse). When nData ≥ nModel,
+A'A is formed once (cheaper products, results change only by rounding).
 The random start uses `rng`, so results cannot be bit-identical to MATLAB
 (only the step size depends on it).
 
@@ -35,14 +35,17 @@ function tikhonov_nonneg_fista(A, b, lambda; maxit = 200, tol = 1e-6,
                                rng = Random.MersenneTwister(0))
     n = size(A, 2)
     Ab = A' * b
-    # A'A once (nModel × nModel, small when nData ≫ nModel; sparse if A is)
-    AtA = A' * A
+    # A'A v, in place: A'A (nModel × nModel, sparse if A is) is formed once when it is
+    # not larger than A, otherwise A'(A v) as in MATLAB
+    AtA = size(A, 1) >= n ? A' * A : nothing
+    Av = zeros(size(A, 1))
+    AtA_mul!(y, v) = AtA === nothing ? mul!(y, A', mul!(Av, A, v)) : mul!(y, AtA, v)
     # Power method on H = A'A + λ²I: largest eigenvalue = Lipschitz constant
     # of the gradient, its inverse is the (fixed) step size
     x0 = randn(rng, n)
     x0 ./= norm(x0)
     # Hessian-vector product H v = A'A v + λ² v
-    H(v) = AtA * v .+ lambda^2 .* v
+    H(v) = AtA_mul!(similar(v), v) .+ lambda^2 .* v
     for _ in 1:20
         y = H(x0)
         x0 = y ./ norm(y)
@@ -57,7 +60,7 @@ function tikhonov_nonneg_fista(A, b, lambda; maxit = 200, tol = 1e-6,
     for _ in 1:maxit
         # Gradient step at the extrapolated point, projection onto x ≥ 0,
         # then Nesterov momentum update
-        mul!(grad, AtA, yk)
+        AtA_mul!(grad, yk)
         grad .= grad .+ lambda^2 .* yk .- Ab
         xn .= max.(0.0, yk .- t .* grad)
         tk1 = (1 + sqrt(1 + 4tk^2)) / 2
