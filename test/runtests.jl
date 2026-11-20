@@ -348,6 +348,114 @@ using Random
         @test findall(.!keep) == [3, 7] && cross == keep
     end
 
+    @testset "element types" begin
+        # The computational functions follow the element type of their inputs: Float32
+        # in gives Float32 out (close to Float64); BigFloat agrees with Float64
+        cv(T, x::AbstractFloat) = T(x)
+        cv(T, x::AbstractArray{<:AbstractFloat}) = T.(x)
+        cv(T, x::Union{Tuple,NamedTuple}) = map(y -> cv(T, y), x)
+        cv(T, x) = x
+        floats(x::AbstractFloat) = Any[x]
+        floats(x::Union{Tuple,AbstractArray}) = reduce(vcat, map(floats, collect(x)); init = Any[])
+        floats(x) = Any[]
+        function check(f, args...; rtol = 1e-5, big = true)
+            r64 = Float64.(floats(f(args...)))
+            r32 = floats(f(cv(Float32, args)...))
+            @test !isempty(r32) && all(x -> x isa Float32, r32)
+            @test Float64.(r32) ≈ r64 rtol = rtol
+            if big
+                rb = floats(f(cv(BigFloat, args)...))
+                @test all(x -> x isa BigFloat, rb)
+                @test Float64.(rb) ≈ r64 rtol = 1e-12
+            end
+        end
+        rng = Random.MersenneTwister(1)
+
+        @testset "utilities and interpolation" begin
+            check(MuRAT.matlab_colon, 0.5, 0.25, 3.0)
+            @test MuRAT.matlab_colon(1, 1, 3) isa Vector{Float64}            # integers: Float64
+            data = randn(rng, 500)
+            check(MuRAT.detrend_linear, data)
+            check(MuRAT.rms_envelope, data, 25)
+            check(r -> MuRAT.tukeywin(50, r), 0.3)
+            check(MuRAT.trapz_columns, [1.0 2; 3 4; 5 7.5], 0.1)
+            check(MuRAT.unfold_xyz, [1.0, 2], [3.0, 4, 5], [-1.0, -2])
+            check(MuRAT.robust_line_fit, collect(1.0:20), 2 .* (1:20) .+ 1 .+ sin.(1:20))
+            x, y, z = [0.0, 1, 2], [0.0, 1], [2.0, 1, 0]
+            X, Y, Z = MuRAT.meshgrid3(x, y, z)
+            check(MuRAT.interp3_linear, x, y, z, X .+ 2 .* Y .* Z, 0.5, 0.25, 1.5)
+            @test MuRAT.interp3_linear(Float32.(x), Float32.(y), Float32.(z), Float32.(X), 3.0f0, 0.0f0, 0.0f0) isa Float32
+            check(MuRAT.interp2_linear_clamped, [0.0, 1], [0.0, 1], [1.0 2; 3 4.5], 0.3, 0.6)
+        end
+
+        @testset "coda kernels" begin
+            check(MuRAT.paasschens, 5.0, 2.47, [0.8, 0.4], [0.1, 0.12], 0.5, 20.0)
+            x = collect(0.0:5000:20000)
+            z = collect(0.0:-5000:-20000)
+            modv = MuRAT.unfold_xyz(x, x, z)
+            modvQc = modv .+ [2500.0 2500.0 -2500.0]
+            ev, st = [5000.0, 5000.0, -10000.0], [15000.0, 12000.0, 0.0]
+            kern(T, ev, st, modv, v, B0, Le) = murat_kernels(T, ev, st, modv, v, 1, B0, Le, "Constant")
+            check(kern, 10.0, ev, st, modv, 2.47, [0.8, 0.4], [0.12, 0.1])
+            function rows(T, ev, st, modv, modvQc, v, B0, Le)
+                K, r = kern(T, ev, st, modv, v, B0, Le)
+                KE, rE = kern(T + 5, ev, st, modv, v, B0, Le)
+                return murat_coda_matrix(modvQc, K[:, 1], r),
+                       MuRAT.murat_coda_matrix_differential(modvQc, K[:, 2], r, KE[:, 2], rE),
+                       murat_coda_matrix(modvQc .+ 10^6, K[:, 1], r)       # outside: floatmin
+            end
+            check(rows, 10.0, ev, st, modv, modvQc, 2.47, [0.8, 0.4], [0.12, 0.1])
+        end
+
+        @testset "rays" begin
+            x, y, z = collect(0.0:1000:5000), collect(0.0:1000:4000), collect(0.0:-1000:-4000)
+            grid = (x = x, y = y, z = z)
+            pvel = [4 + xi / 5000 - yj / 10000 - 3zk / 10000 + sin(xi / 700) / 2
+                    for yj in y, xi in x, zk in z]
+            check(MuRAT.murat_velocity, 1234.0, 2345.0, -1500.0, grid, pvel)
+            check(MuRAT.murat_veldicity, 1234.0, 2345.0, -1500.0, grid, pvel)
+            locM = [500.0, 700.0, -3300.0, 4300.0, 3500.0, -200.0]
+            check((l, g, M) -> MuRAT.murat_tracing(reshape(l, 3, 2), g, M), locM, grid, pvel)
+            modv = hcat(MuRAT.unfold_xyz(x, y, z), vec(permutedims(pvel, (3, 1, 2))))
+            # Apd, AQ, luntot, rplot (the hit counts stay Float64)
+            check((m, g, M, l) -> murat_rays(m, g, M, l)[1:4], modv, grid, pvel, locM)
+        end
+
+        @testset "measurements" begin
+            data = randn(rng, 2000)
+            check(d -> murat_envelope([3.0, 6.0], d, 100.0, 0.25), data; rtol = 1e-6)
+            t = collect(0:0.01:40)
+            E = t .^ -1.5 .* exp.(-2π * 6 * 0.004 .* t) .* (1 .+ 0.05 .* sin.(1:length(t)))
+            E[1] = E[2]
+            sp = hcat(E, E .^ 1.1)
+            check((cf, sp, tC) -> MuRAT.murat_qc(cf, sp, 1500, 2499, tC, 100, "Linearized"), [6.0, 3.0], sp, t[1500])
+            check((cf, sp, tC) -> MuRAT.murat_qc(cf, sp, 1500, 2499, tC, 100, "NonLinear"), [6.0, 3.0], sp, t[1500])
+            check(MuRAT.murat_body, 2.5, 1.0, 100.0, sp, 300, 1500, 2499)
+        end
+
+        @testset "inversion" begin
+            A = abs.(randn(rng, 30, 6))
+            b = A * [1.0, 2.0, 0.5, 1.5, 3.0, 0.8] .+ 0.1 .* randn(rng, 30)
+            check((A, b, l) -> MuRAT.tikhonov_nonneg_fista(A, b, l; maxit = 5000, tol = 1e-12), A, b, 0.3)
+            F = svd(A)
+            check((U, s, b) -> MuRAT.l_curve_tikh_svd(U, s, b, 20; outside_range = true), F.U, F.S, b)
+            # LAPACK SVD and pinv: Float32 and Float64 only
+            check((A, b, l, x0) -> MuRAT.tikhonov_solve(A, b, l, x0, 3000; rng = Random.MersenneTwister(2)),
+                  A, b, 0.3, ones(6); big = false)
+            Ac, Qm, RZZ = A ./ sum(A, dims = 2), 0.004 .+ 0.001 .* rand(rng, 30), 1 .+ rand(rng, 30)
+            coord = hcat(46 .+ 0.01 .* (1:6), -122 .+ 0.02 .* (1:6), -1000.0 .* [1, 1, 2, 2, 3, 3])
+            check((Ac, Qm, RZZ, coord) -> MuRAT.murat_inversion_qc(Ac, Qm, "Tikhonov", 3000, RZZ, coord, nothing, 5.0;
+                                                                   rng = Random.MersenneTwister(2))[1:3],
+                  Ac, Qm, RZZ, coord; big = false)
+            check(MuRAT.murat_smoothing, coord, 5.0, 0.3; rtol = 1e-4)
+            l = collect(10.0:5:55)
+            t0 = l ./ 3.5
+            E = exp.(2π * 6 .* (0.3 .- t0 .* 0.005)) ./ l .^ 2 .* (1 .+ 0.05 .* sin.(1:10))
+            check((l, t0, E, Qc, tC) -> MuRAT.murat_lsqlin_qmean(6, l, t0, E, Qc, tC, tC .+ 10)[1:2],
+                  l, t0, E, fill(0.004, 10), fill(15.0, 10); big = false)
+        end
+    end
+
     # Reference values generated with this version of MuRAT.jl on Julia 1.12 (identical
     # with 1 and 4 threads); the run writes its output folder MSH into a temporary directory
     @testset "Mount St. Helens example (regression)" begin
