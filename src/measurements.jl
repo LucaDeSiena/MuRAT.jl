@@ -30,7 +30,8 @@ function murat_envelope(cf::AbstractVector, data::AbstractVector, srate::Real,
     sisma = detrend_linear(data)
     lsis = length(sisma)
     tsisma = tukeywin(lsis, 0.05) .* sisma
-    sp = zeros(lsis, length(cf))
+    # Envelopes in the type of the data (DSP filters Float32 data in Float64)
+    sp = zeros(eltype(sisma), lsis, length(cf))
     # RMS window in samples (e.g. 0.25 s at 100 Hz = 25 samples)
     winSamples = max(1, round(Int, envelopeSmoothTime * srate, RoundNearestTiesAway))
     for (i, f) in enumerate(cf)
@@ -262,10 +263,12 @@ and `cor`).
 """
 function murat_qc(cf, sp, cStart, cEnd, tCoda, srate, method)
     lcf = length(cf)
-    Qc = zeros(lcf)
-    unc = zeros(lcf)
-    srate = round(Int, srate, RoundNearestTiesAway)
-    si = 1 / srate
+    # Working precision: the promoted float type of frequencies, envelopes and lapse time
+    FT = float(promote_type(eltype(cf), eltype(sp), typeof(tCoda)))
+    Qc = zeros(FT, lcf)
+    unc = zeros(FT, lcf)
+    srate = Int(round(srate, RoundNearestTiesAway))
+    si = one(FT) / srate
     for i in 1:lcf
         env = sp[cStart:cEnd, i]
         lenv = length(env)
@@ -278,8 +281,8 @@ function murat_qc(cf, sp, cStart, cEnd, tCoda, srate, method)
             edgeC = floor(Int, 0.05 * lenv)
             lt = lapseT[edgeC:end-edgeC]
             e = env[edgeC:end-edgeC]
-            y = log.(e .* lt .^ 1.5) ./ (2π * cf_i)
-            G = hcat(lt, ones(length(lt)))
+            y = log.(e .* lt .^ (3 // 2)) ./ (FT(2π) * cf_i)
+            G = hcat(lt, ones(FT, length(lt)))
             p = G \ y
             R = cor(lt, y)
             if p[1] < 0
@@ -288,20 +291,22 @@ function murat_qc(cf, sp, cStart, cEnd, tCoda, srate, method)
             end
         elseif method == "NonLinear"
             # Average the envelope over consecutive 1-s blocks (srate samples each)
-            lWindow = round(Int, (cEnd - cStart) * si, RoundNearestTiesAway)
+            lWindow = Int(round((cEnd - cStart) * si, RoundNearestTiesAway))
             nCols = min(lWindow, fld(length(env), srate))
-            blk = nCols == 0 ? zeros(srate, 0) : reshape(env[1:nCols*srate], srate, nCols)
+            blk = nCols == 0 ? zeros(eltype(env), srate, 0) : reshape(env[1:nCols*srate], srate, nCols)
             dObs = vec(mean(blk, dims = 1))
             # Normalize by the last block (removes the unknown amplitude); L = block
             # centres in lapse time (s). L1 misfit for each trial inverse Qc
             dObserved = dObs[1:end-1] ./ dObs[end]
+            # The search runs in (at least) Float64, the type of the trial values: in
+            # Float32, exp(-2πf L Qc⁻¹) underflows to 0 for the largest ones
             L = matlab_colon(tCoda + 0.5, 1, tCoda + size(blk, 2) - 0.5)
             c = 2π * cf_i
-            E = zeros(length(QVALUES_NONLINEAR))
+            E = zeros(promote_type(FT, eltype(QVALUES_NONLINEAR)), length(QVALUES_NONLINEAR))
             # Buffers reused for every trial (same arithmetic as allocating ones)
             Lp = L .^ -1.5
             pred = similar(L)
-            misfit = similar(dObserved)
+            misfit = similar(E, length(dObserved))
             for (q, Qv) in enumerate(QVALUES_NONLINEAR)
                 pred .= Lp .* exp.(-c .* L .* Qv)
                 misfit .= abs.(dObserved .- view(pred, 1:length(pred)-1) ./ pred[end])
@@ -356,6 +361,6 @@ function murat_body(bodyWindow, startNoise, srate, sp, cursorPick, cStart, cEnd)
     # Trapezoidal integrals; coda energy normalized by (coda length / direct length)
     PS = trapz_columns(sp[cursorPick:ps1, :], dt)
     noise = trapz_columns(sp[n0:n1, :], dt)
-    coda = trapz_columns(sp[cStart:cEnd, :], dt) ./ (lengthSamples / intSamples)
+    coda = trapz_columns(sp[cStart:cEnd, :], dt) ./ eltype(PS)(lengthSamples / intSamples)
     return PS ./ coda, coda ./ noise
 end

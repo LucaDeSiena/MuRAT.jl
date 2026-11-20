@@ -34,15 +34,17 @@ The random start uses `rng`, so results cannot be bit-identical to MATLAB
 function tikhonov_nonneg_fista(A, b, lambda; maxit = 200, tol = 1e-6,
                                rng = Random.MersenneTwister(0))
     n = size(A, 2)
+    FT = float(promote_type(eltype(A), eltype(b), typeof(lambda)))
     Ab = A' * b
     # A'A v, in place: A'A (nModel × nModel, sparse if A is) is formed once when it is
     # not larger than A, otherwise A'(A v) as in MATLAB
     AtA = size(A, 1) >= n ? A' * A : nothing
-    Av = zeros(size(A, 1))
+    Av = zeros(FT, size(A, 1))
     AtA_mul!(y, v) = AtA === nothing ? mul!(y, A', mul!(Av, A, v)) : mul!(y, AtA, v)
     # Power method on H = A'A + λ²I: largest eigenvalue = Lipschitz constant
-    # of the gradient, its inverse is the (fixed) step size
-    x0 = randn(rng, n)
+    # of the gradient, its inverse is the (fixed) step size; the start vector is
+    # drawn in Float64, so that every precision starts from the same vector
+    x0 = FT.(randn(rng, n))
     x0 ./= norm(x0)
     # Hessian-vector product H v = A'A v + λ² v
     H(v) = AtA_mul!(similar(v), v) .+ lambda^2 .* v
@@ -50,19 +52,19 @@ function tikhonov_nonneg_fista(A, b, lambda; maxit = 200, tol = 1e-6,
         y = H(x0)
         x0 = y ./ norm(y)
     end
-    Ls = max(1e-6, dot(x0, H(x0)))
+    Ls = max(FT(1e-6), dot(x0, H(x0)))
     t = 1 / Ls
     # FISTA from x = 0 (feasible); all vectors updated in place
-    x = zeros(n)
+    x = zeros(FT, n)
     yk = copy(x)
     xn, grad, dx = similar(x), similar(x), similar(x)
-    tk = 1.0
+    tk = one(FT)
     for _ in 1:maxit
         # Gradient step at the extrapolated point, projection onto x ≥ 0,
         # then Nesterov momentum update
         AtA_mul!(grad, yk)
         grad .= grad .+ lambda^2 .* yk .- Ab
-        xn .= max.(0.0, yk .- t .* grad)
+        xn .= max.(zero(FT), yk .- t .* grad)
         tk1 = (1 + sqrt(1 + 4tk^2)) / 2
         yk .= xn .+ ((tk - 1) / tk1) .* (xn .- x)
         dx .= xn .- x
@@ -105,19 +107,19 @@ function l_curve_tikh_svd(U, s, d, npoints; outside_range = false)
     dp = U' * d
     # MuRAT passes the full U of svd(G), so this term is ~0 there: it is
     # only added if outside_range = true
-    dr = outside_range ? norm(d)^2 - norm(dp)^2 : 0.0
+    dr = outside_range ? norm(d)^2 - norm(dp)^2 : zero(eltype(dp))
     dp = dp[1:p]
     dps = dp ./ s
     # Regularization parameters: geometric sequence from s[1] (i = 1) to the
     # smallest singular value (i = npoints)
-    reg = zeros(npoints)
-    reg[npoints] = max(s[p], s[1] * 16 * eps())
-    ratio = (s[1] / reg[npoints])^(1 / (npoints - 1))
+    reg = zeros(eltype(s), npoints)
+    reg[npoints] = max(s[p], s[1] * 16 * eps(eltype(s)))
+    ratio = (s[1] / reg[npoints])^(1 // (npoints - 1))
     for i in npoints-1:-1:1
         reg[i] = ratio * reg[i+1]
     end
-    eta = zeros(npoints)
-    rho = zeros(npoints)
+    eta = zeros(eltype(dps), npoints)
+    rho = zeros(eltype(dps), npoints)
     s2 = s .^ 2
     # Tikhonov filter factors f = s²/(s² + α²): solution norm from the
     # filtered coefficients, residual norm from the filtered-out part
@@ -190,7 +192,8 @@ commented out in `Murat_tikhonovQc.m`).
 """
 function murat_smoothing(coordPrior, smoothValue, sigmaM)
     # Mean Earth radius (km)
-    Rk = 6371.0
+    FT = float(eltype(coordPrior))
+    Rk = FT(6371)
     lat = deg2rad.(coordPrior[:, 1])
     lon = deg2rad.(coordPrior[:, 2])
     z = coordPrior[:, 3] ./ 1000
@@ -211,7 +214,7 @@ function murat_smoothing(coordPrior, smoothValue, sigmaM)
     end
     smoothValue = abs(smoothValue)
     # Gaussian covariance; exp(-0.5 D²/(2 s²)) is kept as written in MATLAB
-    C = sigmaM .* exp.(-0.5 .* D .^ 2 ./ (2 * smoothValue^2))
+    C = sigmaM .* exp.(-FT(0.5) .* D .^ 2 ./ (2 * smoothValue^2))
     size(coordPrior, 1) > 2000 && (C = sparse((D .<= 3smoothValue) .* C))
     return C
 end
@@ -294,9 +297,11 @@ MATLAB: `Murat_lsqlinQmean.m` (unconstrained `lsqlin` = least squares here).
 - `mDest`: mean estimated diffusion constant (km²/s).
 """
 function murat_lsqlin_qmean(cf, l, time0, rapsp, Qc, tCm, te)
+    FT = float(promote_type(typeof(cf), eltype(l), eltype(time0), eltype(rapsp), eltype(Qc),
+                            eltype(tCm), eltype(te)))
     # Linear model data = c - t Q⁻¹ with unknowns [c, Q⁻¹]
-    data = log.(rapsp .* l .^ 2) ./ (2π * cf)
-    G = hcat(ones(length(time0)), -time0)
+    data = log.(rapsp .* l .^ 2) ./ (FT(2π) * cf)
+    G = hcat(ones(FT, length(time0)), -time0)
     x = G \ data
     # Parameter variances from the residual variance (dof = nData - 2)
     res = G * x .- data
@@ -311,15 +316,15 @@ function murat_lsqlin_qmean(cf, l, time0, rapsp, Qc, tCm, te)
     # coda times. MATLAB writes (tCm + te)^(-1.5) in the first term: kept.
     # Ties keep the first (smallest) D and traces with A ≤ 0 everywhere get
     # Ds[1], as MATLAB's min.
-    Ds = collect(range(1e-3, 1e3, length = 2000))
-    Dest = zeros(length(l))
+    Ds = FT.(range(1e-3, 1e3, length = 2000))
+    Dest = zeros(FT, length(l))
     for n in eachindex(l)
-        best, bestr = Ds[1], Inf
+        best, bestr = Ds[1], FT(Inf)
         for D in Ds
-            A = (tCm[n] + te[n])^(-1.5) * exp(-l[n]^2 / (4D * te[n]) - 2π * cf * Qc[n] * te[n]) -
-                tCm[n]^(-1.5) * exp(-l[n]^2 / (4D * tCm[n]) - 2π * cf * Qc[n] * tCm[n])
+            A = (tCm[n] + te[n])^(-3 // 2) * exp(-l[n]^2 / (4D * te[n]) - FT(2π) * cf * Qc[n] * te[n]) -
+                tCm[n]^(-3 // 2) * exp(-l[n]^2 / (4D * tCm[n]) - FT(2π) * cf * Qc[n] * tCm[n])
             A > 0 || continue
-            r = abs(cEst - (1.5 / (2π * cf) * log(4π * D) - 1 / (2π * cf) * log(A)))
+            r = abs(cEst - (FT(1.5) / (FT(2π) * cf) * log(FT(4π) * D) - 1 / (FT(2π) * cf) * log(A)))
             if isfinite(r) && r < bestr
                 best, bestr = D, r
             end
@@ -369,7 +374,7 @@ function murat_inversion_q(A, d0, rapsp, method, Q0, iter, coordPrior, dampValue
     Ab = abs.(A ./ sum(A, dims = 1))
     m0 = [sum(Ab[Ab[:, i] .> 0, i] .* d[Ab[:, i] .> 0]) for i in 1:MQ]
     # Default damping: 0.1 × mean energy ratio (as MATLAB)
-    dampValue = dampValue === nothing ? 0.1 * mean(rapsp) : abs(dampValue)
+    dampValue = dampValue === nothing ? oftype(mean(rapsp), 0.1) * mean(rapsp) : abs(dampValue)
     method == "Tikhonov" ||
         error("Inversion method '$method' is not available yet in the Julia version (use \"Tikhonov\").")
     x, misfit, lcurve = tikhonov_solve(A, d0, dampValue, m0, iter; rng = rng)
