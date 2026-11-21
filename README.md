@@ -248,9 +248,14 @@ the units of the second branch of `Murat_traveling`; the L-curve without the
 residual outside the range of the matrix (MATLAB passes the full `U` of the
 SVD); `atan(x/y)` instead of `atan2` when converting grid points to lon/lat; the
 declustering grid (latitude and longitude steps follow the original code); only
-the first column of the first Paasschens sample is corrected; the Qc
-uncertainty is stored as `1/|R|` and the "uncertainties below threshold" message
-of `Murat_dataWarning` tests it against `fitTresholdLinear` as MATLAB does.
+the first column of the first Paasschens sample is corrected; the `"Linearized"` Qc
+uncertainty is stored as the correlation coefficient `|R|` (MuRAT 4.1; 4.0 stored
+`1/|R|`) and the Qc inversion is weighted by its square, while `Murat_retainQc`,
+`Murat_dataWarning` and `Murat_declustering` still treat it as `1/|R|` (as MATLAB
+4.1: with `fitTresholdLinear ≤ 1` no `"Linearized"` measurement is rejected for its
+correlation, and declustering keeps the pair with the smallest |R|); for
+`"NonLinear"` the uncertainty is unchanged but the weights are now its square
+instead of its inverse square.
 
 ## Validation
 

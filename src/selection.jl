@@ -157,12 +157,15 @@ end
     murat_retain_qc(fT, Qm, RZZ, QcM) -> retain
 
 `Murat_retainQc`: Qc measurements kept for the inversion.
-`"Linearized"`: positive Qc, `RZZ < 1/fT` (i.e. the correlation coefficient |R| of
-the fit above `fT`), and Qc below mean + 2 standard deviations of these.
+`"Linearized"`: positive Qc, `RZZ < 1/fT`, and Qc below mean + 2 standard deviations
+of these.
 `"NonLinear"`: positive Qc and uncertainty below `fT` (below its maximum when
 `fT = 0`). Called once per frequency.
-MATLAB: `Murat_retainQc.m` of MuRAT 4.0 (MuRAT 3 also required rays shorter than
-100 km and used mean + 1 standard deviation).
+MATLAB: `Murat_retainQc.m` (unchanged in MuRAT 4.1; MuRAT 3 also required rays shorter
+than 100 km and used mean + 1 standard deviation). MATLAB quirk kept: in MuRAT 4.0 the
+`"Linearized"` uncertainty was `1/|R|`, so `RZZ < 1/fT` meant |R| > fT; MuRAT 4.1
+stores `|R|` (`murat_qc`) without changing this test, so for `fT ≤ 1` it no longer
+rejects any measurement (only Qc > 0 and the 2-standard-deviation limit remain).
 
 # Arguments
 - `fT`: uncertainty threshold (input `fitTresholdLinear`).
@@ -197,6 +200,9 @@ MATLAB: `Murat_declustering.m`. The MATLAB quirks are kept: the cell is located
 from the event position, stations are identified by their latitude only, the
 `"Linear"` test never matches `"Linearized"` (so 1/uncertainty is always used),
 and the latitude/longitude step counts follow the original code (see README).
+Since MuRAT 4.1 stores the `"Linearized"` Qc uncertainty as `|R|` (4.0: `1/|R|`),
+keeping the largest 1/uncertainty keeps the pair with the *smallest* correlation
+coefficient (MATLAB 4.1 behaviour, kept).
 
 # Arguments
 - `origin`, `ending`: grid corners `[lat, lon, altitude (m)]`.

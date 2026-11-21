@@ -144,8 +144,10 @@ using Random
         ce = cs + round(Int, 10 * srate) - 1
         q, unc = MuRAT.murat_qc([f], sp, cs, ce, t[cs], srate, "NonLinear")
         @test isapprox(q[1], Qc, rtol = 0.02)
-        ql, _ = MuRAT.murat_qc([f], sp, cs, ce, t[cs], srate, "Linearized")
+        ql, uncl = MuRAT.murat_qc([f], sp, cs, ce, t[cs], srate, "Linearized")
         @test isapprox(ql[1], Qc, rtol = 0.02)
+        # MuRAT 4.1: the "Linearized" uncertainty is the correlation coefficient |R|
+        @test 0.99 < uncl[1] <= 1
     end
 
     @testset "Paasschens function" begin
@@ -504,7 +506,10 @@ using Random
             input = include(joinpath(pkgdir(MuRAT), "examples", "input_MSH.jl"))
             # The example data have no origin and S times (expected warnings)
             warnings = ((:warn, "Missing origin times."), (:warn, "Missing S-wave times."))
-            m = @test_logs warnings... redirect_stdout(() -> run_murat(input; plots = false), devnull)
+            # FISTA reaches MaximumIterations (2000) in the 12 Qc inversions (data,
+            # checkerboard, spike at 4 frequencies) with the MuRAT 4.1 weights
+            fista = fill((:warn, r"maximum of 2000 iterations"), 12)
+            m = @test_logs warnings... fista... redirect_stdout(() -> run_murat(input; plots = false), devnull)
             sumk(M) = [sum(M[:, k]) for k in 1:4]
             col(M, c, f) = [f(M[:, c, k]) for k in 1:4]
             # Largest elementwise relative difference from the reference values
@@ -528,20 +533,20 @@ using Random
                                           0.3269452372 0.09979159832 0.06098681161 0.03825904072]) < 1e-6
 
             # Inversions
-            @test relerr(col(m.Qc.modvQc, 4, sum), [0.5906162128, 0.5296298829, 0.2810424622, 0.25959821]) < 1e-4
-            @test relerr(col(m.Qc.modvQc, 4, norm), [0.09687909178, 0.07032081353, 0.04254329768, 0.01749061026]) < 1e-4
+            @test relerr(col(m.Qc.modvQc, 4, sum), [1.303190823, 0.4951495328, 0.4947109746, 0.4444420459]) < 1e-4
+            @test relerr(col(m.Qc.modvQc, 4, norm), [0.1010172599, 0.04598339254, 0.02333594715, 0.01933689246]) < 1e-4
             @test relerr(col(m.Q.modvQ, 4, sum), [0.01002763319, 0.02599918901, 0.22932669, 0.2151998841]) < 1e-4
             @test relerr(col(m.Q.modvQ, 4, norm), [0.01002763319, 0.02552248774, 0.04699200722, 0.03612701581]) < 1e-4
             @test relerr(col(m.PD.modvPeakDelay, 4, sum), [1.650676756, 0.08008874139, -0.6808983896, -13.55687695]) < 1e-4
             @test relerr(col(m.PD.modvPeakDelay, 4, norm), [0.8606954211, 0.6005918641, 0.5232081821, 2.332801464]) < 1e-4
-            @test relerr(m.Qc.residualRedQc, [0.002306641041, 0.009000506583, 0.06531786753, 0.5646553644]) < 1e-4
+            @test relerr(m.Qc.residualRedQc, [0.4877983988, 0.2832440394, 0.5469356677, 0.6999580627]) < 1e-4
             @test relerr(m.Q.residualRedQ, [6.909568102, 1.73433001, 1.049661175, 0.9736212599]) < 1e-4
             # Checkerboard outputs at 12 Hz depend on the FISTA step size, i.e. on the
             # randn stream, which differs between Julia 1.10 and 1.11+ (up to 6e-4)
-            @test relerr(col(m.Qc.modvQc, 7, sum), [0.5458584981, 0.3704928395, 0.5856276543, 0.2696271564]) < 2e-3
-            @test relerr(col(m.Qc.modvQc, 7, norm), [0.08240962209, 0.04762220982, 0.03662996621, 0.01579541891]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, sum), [1.149142151, 0.8550423687, 0.6522053479, 0.2895418933]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, norm), [0.1267826134, 0.08105376059, 0.04429751349, 0.0184248648]) < 2e-3
+            @test relerr(col(m.Qc.modvQc, 7, sum), [2.318847755, 1.377065561, 1.227133667, 0.6337615872]) < 2e-3
+            @test relerr(col(m.Qc.modvQc, 7, norm), [0.1557346966, 0.09077406624, 0.05302318528, 0.02634700642]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, sum), [2.210412109, 1.419849466, 1.166736856, 0.5827499539]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, norm), [0.1617029183, 0.09794775008, 0.05540690866, 0.02617387161]) < 2e-3
 
             # Output files; the saved inverse run loads back
             @test isfile(joinpath("MSH", "TXT", "Qc_3_Hz.txt"))

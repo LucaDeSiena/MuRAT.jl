@@ -261,7 +261,9 @@ end
 the measured inverse Qc. Returns `(Qc, misfit, dampValue, lcurve)`.
 Maps the inverse coda quality factor measured on each trace onto the grid
 cells, using the coda sensitivity kernels (Qc⁻¹ of a trace ≈ kernel-weighted
-average of the cell values). Data are weighted by 1/uncertainty.
+average of the cell values). Data and matrix rows are weighted by `RZZ²` (MuRAT 4.1;
+4.0 used `(1/RZZ)²`, the same weights for `"Linearized"`, whose `RZZ` changed from
+`1/|R|` to `|R|`, but the inverse ones for `"NonLinear"`, kept as MATLAB).
 MATLAB: `Murat_inversionQc.m` of MuRAT 4.1; only `method == "Tikhonov"` is available
 (`"Particle"`, `"Annealing"`, `"Global"` raise an error). MATLAB's lower bound
 min(Qm) and smoothing covariance (`Murat_smoothing`) apply only to those other
@@ -273,7 +275,7 @@ methods; FISTA uses x ≥ 0 and starts from the regionalized model `m0`.
 - `Qm`: measured inverse Qc per trace (nData).
 - `method`: inversion method name (`s.inversionMethod`).
 - `iter`: maximum solver iterations.
-- `RZZ`: uncertainty of each Qm measurement (nData); weights are 1/RZZ.
+- `RZZ`: uncertainty of each Qm measurement (nData); weights are RZZ².
 - `coordPrior`: coordinates of the inverted cells (nModel × 3), only used for
   the smoothing matrix.
 - `dampValue`: damping relative to ||W Ac|| (largest singular value of the weighted
@@ -290,9 +292,10 @@ methods; FISTA uses x ≥ 0 and starts from the regionalized model `m0`.
 - `lcurve`: `(rho, eta, reg_param)`.
 """
 function murat_inversion_qc(Ac, Qm, method, iter, RZZ, coordPrior, dampValue, smoothValue; rng)
-    # Data weighting: W = diag(1/RZZ²) multiplies both G and the data
-    w = 1 ./ RZZ
-    W = Diagonal(w .^ 2)
+    # Data weighting: W = diag(RZZ²) multiplies both G and the data (MuRAT 4.1:
+    # "weight by correlation coefficient squared"; for "NonLinear" RZZ is still the
+    # misfit-based uncertainty, so larger uncertainties get larger weights, as MATLAB)
+    W = Diagonal(RZZ .^ 2)
     # Starting model (regionalization): kernel-weighted mean of the data per cell
     m0 = vec(sum(Ac .* Qm, dims = 1)) ./ vec(sum(Ac, dims = 1))
     method == "Tikhonov" ||
@@ -625,7 +628,9 @@ function murat_inversion(m::Murat; seed = 0)
                                            RZZ_k, coordQc, dQc, valueat(s.smoothingValueQc, k); rng = rng)
         modvQc[rcqc, 7, k] .= solc
 
-        # Q tests reuse the Qc inputs (cols 6-8). Synthetic energy ratios
+        # Q tests reuse the Qc inputs (cols 6-8). MATLAB quirk kept: col 7 (the Qc
+        # checkerboard output) is copied too, so cells not crossed by Q rays keep the
+        # Qc output in modvQ col 7. Synthetic energy ratios
         # E = exp(2πf (c + ∫Q⁻¹)) / l² go through the same coda-normalization
         # fit and Q inversion as the real data
         modvQ[:, 6:8, k] .= modvQc[:, 6:8, k]

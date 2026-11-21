@@ -257,9 +257,9 @@ and `cor`).
 
 # Returns
 - `Qc`: inverse coda Q per frequency (0 where the fit fails).
-- `unc`: uncertainty per frequency: `1/|R|` (R = correlation coefficient of the
-  linear fit) for `"Linearized"`, a misfit-based value for `"NonLinear"`; 0 where
-  `Qc` is 0.
+- `unc`: uncertainty per frequency: `|R|` (R = correlation coefficient of the
+  linear fit; MuRAT 4.0 stored `1/|R|`) for `"Linearized"`, a misfit-based value for
+  `"NonLinear"`; 0 where `Qc` is 0.
 """
 function murat_qc(cf, sp, cStart, cEnd, tCoda, srate, method)
     lcf = length(cf)
@@ -287,7 +287,11 @@ function murat_qc(cf, sp, cStart, cEnd, tCoda, srate, method)
             R = cor(lt, y)
             if p[1] < 0
                 Qc[i] = -p[1]
-                unc[i] = 1 / abs(R)
+                # MuRAT 4.1 stores the correlation coefficient itself (4.0: 1/|R|).
+                # MATLAB quirk kept: Murat_retainQc (RZZ < 1/fT), Murat_dataWarning and
+                # Murat_declustering (keeps the largest 1/RZZ) were not changed with it,
+                # so they now test |R| as if it were 1/|R| (see murat_retain_qc)
+                unc[i] = abs(R)
             end
         elseif method == "NonLinear"
             # Average the envelope over consecutive 1-s blocks (srate samples each)
