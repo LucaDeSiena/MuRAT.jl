@@ -60,7 +60,8 @@ end
 `[x y z]` of event and station.
 The metric coordinates are used for ray tracing and kernels; the degrees for
 plots and declustering.
-MATLAB: `Murat_location.m`.
+MATLAB: `Murat_location.m` of MuRAT 4.1 (the file name, which MATLAB adds to the error
+message, is added by `murat_data` to its warning).
 
 # Arguments
 - `origin`: grid origin `[lat, lon, altitude (m)]` (degrees, degrees, m).
@@ -72,11 +73,12 @@ MATLAB: `Murat_location.m`.
   event z is minus its depth).
 """
 function murat_location(origin, hdr::SacHeader)
-    # Event depth from km to m; SAC_UNDEF (-12345) marks a missing header field
-    even = (hdr.evla, hdr.evlo, hdr.evdp * 1000)
+    # SAC_UNDEF (-12345) marks a missing header field; the event depth is checked before
+    # its conversion from km to m (MuRAT 4.1; 4.0 missed an undefined depth)
     stati = (hdr.stla, hdr.stlo, hdr.stel)
-    (any(==(SAC_UNDEF), even) || any(==(SAC_UNDEF), stati)) &&
-        error("Waveform has missing event or station location fields!")
+    any(==(SAC_UNDEF), (hdr.evla, hdr.evlo, hdr.evdp)) && error("Waveform has missing event location field!")
+    any(==(SAC_UNDEF), stati) && error("Waveform has missing station location field!")
+    even = (hdr.evla, hdr.evlo, hdr.evdp * 1000)
     locDeg = [even..., stati...]
     xe, ye = local_xy(origin[1], origin[2], even[1], even[2])
     xs, ys = local_xy(origin[1], origin[2], stati[1], stati[2])

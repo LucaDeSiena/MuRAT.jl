@@ -199,6 +199,11 @@ using Random
             end
             _, _, flag = MuRAT.test_data([f], "o", "a", "t1")     # t1 undefined: S missing
             @test flag == 2
+            # Undefined event depth is detected before the km -> m conversion (MuRAT 4.1)
+            hd(evdp) = MuRAT.SacHeader(0.01, 0, 1, 0, 1, ntuple(_ -> -12345.0, 10), 46.2, -122.2, 1500,
+                                       46.1, -122.3, evdp, 2.1, 5, "STA", "HHZ")
+            @test_throws "missing event location" MuRAT.murat_location([46.0, -122.5, 0.0], hd(-12345.0))
+            @test MuRAT.murat_location([46.0, -122.5, 0.0], hd(5.0))[1][3] == 5000
         end
     end
 
