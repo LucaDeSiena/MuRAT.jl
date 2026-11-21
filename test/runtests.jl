@@ -350,6 +350,74 @@ using Random
         # Default relative damping 0.1, returned as used
         @test quiet(() -> MuRAT.murat_inversion_q(-A, d0, nothing, "Tikhonov", Q0, 5000, nothing, nothing, nothing;
                                                   rng = Random.MersenneTwister(1)))[3] == 0.1
+        # First-difference smoothing (MATLAB Tests/TestTikhonovSmoothing.m)
+        function grid3(nx, ny, nz)
+            # nodes in MATLAB ndgrid(z, y, x) order: z fastest
+            return [[x, y, z] for z in -(0:nz-1) .* 2000.0, y in (0:ny-1) .* 8000.0, x in (0:nx-1) .* 9000.0] |>
+                   vec |> v -> permutedims(reduce(hcat, v))
+        end
+        c = grid3(4, 3, 5)[randperm(Random.MersenneTwister(7), 60), :]
+        D = MuRAT.murat_gradient_operator(c)
+        nPairs = 3 * 3 * 5 + 4 * 2 * 5 + 4 * 3 * 4
+        @test size(D) == (nPairs, 60) && D isa MuRAT.SparseMatrixCSC
+        @test all(iszero, sum(D, dims = 2)) && all(==(2), sum(abs.(D), dims = 2)) && iszero(D * ones(60))
+        @test all(r -> count(abs.(c[findall(!iszero, D[r, :])[1], :] .- c[findall(!iszero, D[r, :])[2], :]) .> 0) == 1,
+                  1:nPairs)
+        D3 = MuRAT.murat_gradient_operator(grid3(3, 3, 3))
+        for sv in (nothing, 0)
+            @test MuRAT.murat_regulariser(27, 0.7, sv, D3) == (I, 0.7)
+        end
+        @test MuRAT.murat_regulariser(27, 0.7, 0.2, nothing) == (I, 0.7)
+        D = MuRAT.murat_gradient_operator(grid3(3, 4, 2))
+        L, lam = MuRAT.murat_regulariser(24, 0.3, 2, D)
+        x = randn(Random.MersenneTwister(8), 24)
+        @test lam == 1
+        @test norm(L * x)^2 ≈ 0.09 * norm(x)^2 + 4 * norm(D * x)^2 rtol = 1e-12
+        # Rays as random straight segments through a 12 × 12 grid
+        function smooth_problem(seed)
+            r = Random.MersenneTwister(seed)
+            mt = vec([0.004 + 0.002 * sin(i / 3) * cos(j / 4) for i in 1:12, j in 1:12])
+            A = zeros(300, 144)
+            for k in 1:300
+                p, q = 12 .* rand(r, 2), 12 .* rand(r, 2)
+                for t in range(0, 1, length = 200)
+                    xy = p .+ t .* (q .- p)
+                    A[k, min(12, floor(Int, xy[1]) + 1) + 12 * min(11, floor(Int, xy[2]))] += norm(q .- p) / 200
+                end
+            end
+            return A, mt
+        end
+        D = MuRAT.murat_gradient_operator(grid3(12, 12, 1))
+        # (iteration-limit warnings of these comparisons are not shown)
+        silent(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+        tik(A, d, damp, x0, it; kw...) =
+            silent(() -> MuRAT.tikhonov_solve(A, d, damp, x0, it; rng = Random.MersenneTwister(1), kw...)[1])
+        A, mt = smooth_problem(1)
+        m6 = tik(A, A * mt, 0.05, mt, 500)
+        @test tik(A, A * mt, 0.05, mt, 500; smoothValue = 0, D = D) == m6
+        A, mt = smooth_problem(2)
+        d = A * mt .* (1 .+ 0.1 .* randn(Random.MersenneTwister(3), 300))
+        err(m) = norm(m - mt) / norm(mt)
+        lams = 10 .^ (-3:0.5:1)
+        @test minimum(l -> err(tik(A, d, 0, mt, 2000; smoothValue = l, D = D)), lams) <
+              minimum(l -> err(tik(A, d, l, mt, 2000)), lams)
+        # A uniform model is in the null space of D: smoothing keeps the best mean
+        A, mt = smooth_problem(4)
+        d = A * mt
+        a1 = A * ones(144)
+        cBest = (a1' * d) / (a1' * a1)
+        mWeak = tik(A, d, 0, mt, 2000; smoothValue = 1, D = D)
+        mStrong = tik(A, d, 0, mt, 2000; smoothValue = 30, D = D)
+        @test std(mStrong) / mean(mStrong) < std(mWeak) / mean(mWeak)
+        @test mean(mStrong) ≈ cBest rtol = 1e-2
+        @test mean(tik(A, d, 30, mt, 2000)) < 0.5 * cBest
+        # Smoothing alone: default damping 0 (otherwise 0.1)
+        A, mt = smooth_problem(5)
+        dq(sv) = silent(() -> quiet(() -> MuRAT.murat_inversion_q(-A, -A * mt, nothing, "Tikhonov", [0 0; mean(mt) 0],
+                                                                  200, nothing, nothing, sv, D;
+                                                                  rng = Random.MersenneTwister(1))))[3]
+        @test dq(0.5) == 0 && dq(nothing) == 0.1
+
     end
 
     @testset "data selection" begin

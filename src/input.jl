@@ -40,7 +40,13 @@ Fields without a default are mandatory keywords.
   `averageVelocityP`, `averageVelocityS`: average velocities (km/s).
 - `inversionMethod` (`"Tikhonov"`, ...), `MaximumIterations`, `MaximumStallIterations`,
   `PlotInversion`; `dampingValueQc`, `smoothingValueQc`, `dampingValueQ`,
-  `smoothingValueQ`: one value per frequency, `nothing` = automatic.
+  `smoothingValueQ`: one value per frequency (MuRAT 4.1). Both are relative to the
+  largest singular value ||A|| of the (weighted) inversion matrix: the damping adds
+  (damping ||A||)² ||m||² to the misfit (1 weighs model norm and misfit equally;
+  `nothing` = 0.1), the smoothing (smoothing ||A||)² ||D m||², D = first differences
+  between adjacent grid nodes (`nothing` or 0 = no smoothing; with smoothing and
+  `nothing` damping the damping is 0). Damping values of MuRAT 4.0 input files were
+  absolute and are not interchangeable.
 - `sizeCheck`: checkerboard block size in nodes (2 or 4); `spikeLocationOrigin`,
   `spikeLocationEnd` (`[lat, lon, altitude in m]`), `spikeValue`: spike test.
 - `Plot*`: 1 to create the corresponding figures, 0 to skip them.

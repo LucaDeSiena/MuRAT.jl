@@ -79,7 +79,9 @@ MuratInput(
     # (weighted) inversion matrix: the penalty is (damping ||A||)² ||m||², so 1 weighs
     # model norm and data misfit equally (MuRAT 4.1; values are not interchangeable
     # with older input files). nothing = 0.1; values below about 0.1 may need more
-    # than MaximumIterations (a warning is printed)
+    # than MaximumIterations (a warning is printed). Smoothing per frequency: weight of
+    # a first-difference regulariser on the grid, also relative to ||A||;
+    # nothing or 0 = no smoothing (with smoothing and nothing damping, damping is 0)
     dampingValueQc         = nothing,
     smoothingValueQc       = nothing,
     dampingValueQ          = nothing,
