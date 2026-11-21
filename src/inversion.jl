@@ -668,7 +668,9 @@ Third stage of a run, after `murat_data` (measurements, rays, kernels,
 selection) and before `murat_summary` / `murat_plot`.
 MATLAB: `Murat_inversion.m` of MuRAT 4.1 (relative damping, first-difference
 smoothing, coda constant per ray, `diffusionConstant`). Differences: the L-curves are
-stored in `m.Qc.lcurves` and written as text (MATLAB saves figures); the solver
+stored in `m.Qc.lcurves` (keys `"Qc_<f>_Hz"`, `"Q_<f>_Hz"` and, for the synthetic
+tests, `"Qc_Checkerboard_<f>_Hz"`, `"Q_Spike_<f>_Hz"`, ...) and written as text
+(MATLAB saves figures); the solver
 outputs/exit flags of the other methods are not stored; the FISTA random
 start comes from `seed`.
 
@@ -785,7 +787,9 @@ function murat_inversion(m::Murat; seed = 0)
                                                 valueat(s.smoothingValueQc, k), DQc_k; rng = rng)
         modvQc[rcqc, 4, k] .= sol
         residualQc[k] = fval
-        lcurves["Qc_$(fcName)_Hz"] = lc
+        # L-curves of this frequency, by inversion (MuRAT 4.1 keeps those of the
+        # synthetic tests apart; 4.0 overwrote the data ones with them)
+        lcs = Dict{String,Any}("Qc" => lc)
         @printf("Qc relative misfit reduction at %gHz is: %.4f\n", cf_k, fval)
 
         # Q inversion
@@ -828,7 +832,7 @@ function murat_inversion(m::Murat; seed = 0)
                                                  valueat(s.smoothingValueQ, k), DQ_k; rng = rng)
         modvQ[rcq, 4, k] .= solQ
         residualQ[k] = fvalQ
-        lcurves["Q_$(fcName)_Hz"] = lcQ
+        lcs["Q"] = lcQ
         @printf("Q relative misfit reduction at %gHz is: %.4f\n", cf_k, fvalQ)
 
         # Checkerboard
@@ -842,7 +846,7 @@ function murat_inversion(m::Murat; seed = 0)
         # Synthetic Qc data from the input, inverted with the same matrix,
         # weights and damping as the real data (col 7 = recovered model)
         re_check = Ac_k * modvQc[rcqc, 6, k]
-        solc, _, _, _ = murat_inversion_qc(Ac_k, re_check, s.inversionMethod, s.MaximumIterations,
+        solc, _, _, lcs["Qc_Checkerboard"] = murat_inversion_qc(Ac_k, re_check, s.inversionMethod, s.MaximumIterations,
                                            RZZ_k, coordQc, dQc, valueat(s.smoothingValueQc, k), DQc_k;
                                            rng = rng)
         modvQc[rcqc, 7, k] .= solc
@@ -857,7 +861,7 @@ function murat_inversion(m::Murat; seed = 0)
         re_checkQ = A_k * modvQ[rcq, 6, k]
         synth = exp.(2π * cf_k .* (cSynth .+ re_checkQ)) ./ l .^ 2
         d0c, Q0c, _ = murat_lsqlin_qmean(cf_k, l, time0_k, synth, Qc_k, tCm, te, vS, tl, Dfix_k)
-        solcQ, _, _, _ = murat_inversion_q(A_k, d0c, rapE_k, s.inversionMethod, Q0c,
+        solcQ, _, _, lcs["Q_Checkerboard"] = murat_inversion_q(A_k, d0c, rapE_k, s.inversionMethod, Q0c,
                                            s.MaximumIterations, coordQ, dQ,
                                            valueat(s.smoothingValueQ, k), DQ_k; rng = rng)
         modvQ[rcq, 7, k] .= solcQ
@@ -866,14 +870,14 @@ function murat_inversion(m::Murat; seed = 0)
         # (same procedure as the checkerboard, input col 8, output col 9)
         if spikeInput !== nothing
             re_spike = Ac_k * modvQc[rcqc, 8, k]
-            sols, _, _, _ = murat_inversion_qc(Ac_k, re_spike, s.inversionMethod, s.MaximumIterations,
+            sols, _, _, lcs["Qc_Spike"] = murat_inversion_qc(Ac_k, re_spike, s.inversionMethod, s.MaximumIterations,
                                                RZZ_k, coordQc, dQc, valueat(s.smoothingValueQc, k), DQc_k;
                                                rng = rng)
             modvQc[rcqc, 9, k] .= sols
             re_spikeQ = A_k * modvQ[rcq, 8, k]
             synth = exp.(2π * cf_k .* (cSynth .+ re_spikeQ)) ./ l .^ 2
             d0s, Q0s, _ = murat_lsqlin_qmean(cf_k, l, time0_k, synth, Qc_k, tCm, te, vS, tl, Dfix_k)
-            solsQ, _, _, _ = murat_inversion_q(A_k, d0s, rapE_k, s.inversionMethod, Q0s,
+            solsQ, _, _, lcs["Q_Spike"] = murat_inversion_q(A_k, d0s, rapE_k, s.inversionMethod, Q0s,
                                                s.MaximumIterations, coordQ, dQ,
                                                valueat(s.smoothingValueQ, k), DQ_k; rng = rng)
             modvQ[rcq, 9, k] .= solsQ
@@ -890,7 +894,8 @@ function murat_inversion(m::Murat; seed = 0)
                     vcat(["Lon", "Lat", "Depth", "Qc", "HitC"], hdr9), modvQc[:, :, k])
         write_table(outdir(m, "TXT", "Q_$(fcName)_Hz.txt"),
                     vcat(["Lon", "Lat", "Depth", "Q", "HitC"], hdr9), modvQ[:, :, k])
-        for (name, lc) in (("Qc", lc), ("Q", lcQ))
+        for (name, lc) in lcs
+            lcurves["$(name)_$(fcName)_Hz"] = lc
             write_table(outdir(m, "Tests", "LCurve", "L-curve_$(name)_$(fcName)_Hz.txt"),
                         ["rho", "eta", "reg_param"], hcat(lc...))
         end

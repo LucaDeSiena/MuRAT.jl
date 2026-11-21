@@ -566,13 +566,13 @@ function MuRAT.murat_plot(m::Murat; topo = nothing)
                 saveto(fig, "Tests", "Q", "CN_analysis_$(fc)_Hz")
             end
 
-            # L-curves
-            for name in ("Qc", "Q")
+            # L-curves of the data inversions and, as MuRAT 4.1, of the synthetic tests
+            for name in ("Qc", "Q", "Qc_Checkerboard", "Q_Checkerboard", "Qc_Spike", "Q_Spike")
                 key = "$(name)_$(fc)_Hz"
                 haskey(m.Qc.lcurves, key) || continue
                 rho, eta, reg = m.Qc.lcurves[key]
                 fig = Figure(size = (800, 600))
-                ax = Axis(fig[1, 1], xscale = log10, yscale = log10, title = "L-curve $name $f Hz",
+                ax = Axis(fig[1, 1], xscale = log10, yscale = log10, title = "L-curve $(replace(name, "_" => " ")) $f Hz",
                           xlabel = "Residual norm ||A x - b||", ylabel = "Solution norm ||x||")
                 lines!(ax, rho, eta, color = :black)
                 # Label about 20 points with their regularization parameter

@@ -647,6 +647,9 @@ using Random
 
             # Output files; the saved inverse run loads back
             @test isfile(joinpath("MSH", "TXT", "Qc_3_Hz.txt"))
+            # L-curves of the synthetic tests are kept apart (MuRAT 4.1)
+            @test isfile(joinpath("MSH", "Tests", "LCurve", "L-curve_Q_Checkerboard_3_Hz.txt"))
+            @test length(m.Qc.lcurves) == 24 && haskey(m.Qc.lcurves, "Qc_Spike_18_Hz")
             @test isfile(joinpath("MSH", "Results", "MuRAT_3_Hz.vts"))
             @test isfile(joinpath("MSH", "temp", "Murat_inverse.jld2"))
             @test murat_load(joinpath("MSH", "temp", "Murat_inverse.jld2")).Qc.modvQc == m.Qc.modvQc
