@@ -28,6 +28,9 @@ Fields without a default are mandatory keywords.
   start (s after origin) for `"Constant"`, travel-time multiplier for `"Travel"`;
   `codaWindow`: coda window length (s); `mintravel`, `maxtravel`: accepted travel
   times (s); `albedo`, `iExtinctionLength` (1/km): one value per frequency;
+  `diffusionConstant`: `"Inverted"` (default) estimates the diffusion constant of the
+  coda-normalization fit from the data, `"Theoretical"` fixes it to
+  D = v_S/(3 B0 Le⁻¹) (MuRAT 4.1);
   `kernelTreshold`: factor dividing the grid for the kernel computation;
   `kernelType`: `"differential"` (default, MuRAT 4.0: kernel at the coda start minus
   kernel at the coda end) or `"middle"` (MuRAT 3: kernel at the middle of the coda
@@ -90,6 +93,8 @@ Base.@kwdef mutable struct MuratInput
     maxtravel::Float64
     albedo::Vector{Float64}
     iExtinctionLength::Vector{Float64}
+    # "Inverted" or "Theoretical" (MuRAT 4.1)
+    diffusionConstant::String = "Inverted"
     kernelTreshold::Float64
     # "differential" (MuRAT 4.0): K(tCoda) - K(tCoda + codaWindow);
     # "middle" (MuRAT 3): K(tCoda + codaWindow/2)

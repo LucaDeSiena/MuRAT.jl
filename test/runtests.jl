@@ -301,16 +301,30 @@ using Random
         @test reg[1] ≈ F.S[1] && reg[end] ≈ F.S[end] && all(diff(reg) .< 0)
         @test all(diff(rho) .<= 1e-12) && all(diff(eta) .>= -1e-12)
 
-        # Coda normalization from exact data log(E l²)/(2πf) = c - t Q⁻¹
-        cf, c, Qi = 6.0, 0.3, 0.005
+        # MATLAB fminbnd (its documentation example: minimum of cos on [3, 4] at π)
+        @test MuRAT.fminbnd_matlab(cos, 3, 4) ≈ π atol = 1e-4
+        @test MuRAT.fminbnd_matlab(x -> (x - 2)^2 + 1, 0, 5) ≈ 2 atol = 1e-4
+
+        # Coda constant per ray: the formula with a plain trapezoidal mean on 51 points
+        cf, Qi, v, tl, Dt = 6.0, 0.005, 3.5, 1.0, 0.8
         l = collect(10.0:5:55)
-        t0 = l ./ 3.5
+        t0 = l ./ v
+        Qc, tC = fill(0.004, 10), fill(15.0, 10)
+        c = MuRAT.murat_coda_constant(cf, l, Qc, tC, tC .+ 10, Dt, v, tl)
+        ts = range(15, 25, length = 51)
+        wt = [0.5; ones(49); 0.5]
+        Fm = [sum(wt .* ts .^ -1.5 .* exp.(-r^2 ./ (4Dt .* ts) .- 2π * cf * 0.004 .* ts)) / 50 for r in l]
+        @test c ≈ (1.5log(4π * Dt) .- log.(Fm) .- log(4π * v * tl)) ./ (2π * cf) rtol = 1e-12
+        @test all(isnan, MuRAT.murat_coda_constant(cf, l, Qc, tC, tC .+ 10, 0.0, v, tl))   # D = 0
+        # Coda normalization from exact data log(E l²)/(2πf) = c(D) - t Q⁻¹:
+        # D fixed ("Theoretical") and estimated ("Inverted")
         E = exp.(2π * cf .* (c .- t0 .* Qi)) ./ l .^ 2
-        tC = fill(15.0, 10)
-        d0, Q0, mD = MuRAT.murat_lsqlin_qmean(cf, l, t0, E, fill(0.004, 10), tC, tC .+ 10)
-        @test Q0[1, 1] ≈ c && Q0[2, 1] ≈ Qi
-        @test all(abs.(Q0[:, 2]) .< 1e-20) && d0 ≈ -t0 .* Qi
-        @test 1e-3 <= mD <= 1e3
+        d0, Q0, mD, cR = MuRAT.murat_lsqlin_qmean(cf, l, t0, E, Qc, tC, tC .+ 10, v, tl, Dt)
+        @test mD == Dt && cR ≈ c && d0 ≈ -t0 .* Qi
+        @test Q0[1, 1] ≈ mean(c) && Q0[2, 1] ≈ Qi && Q0[1, 2] == 0 && abs(Q0[2, 2]) < 1e-20
+        d0, Q0, mD, cR = MuRAT.murat_lsqlin_qmean(cf, l, t0, E, Qc, tC, tC .+ 10, v, tl)
+        @test mD ≈ Dt rtol = 1e-3
+        @test Q0[2, 1] ≈ Qi rtol = 1e-3
 
         # Relative damping, warm start and iteration-limit warning (MATLAB
         # Tests/TestRelativeDamping.m): random non-negative ray lengths through 40 cells
@@ -569,8 +583,10 @@ using Random
             l = collect(10.0:5:55)
             t0 = l ./ 3.5
             E = exp.(2π * 6 .* (0.3 .- t0 .* 0.005)) ./ l .^ 2 .* (1 .+ 0.05 .* sin.(1:10))
-            check((l, t0, E, Qc, tC) -> MuRAT.murat_lsqlin_qmean(6, l, t0, E, Qc, tC, tC .+ 10)[1:2],
-                  l, t0, E, fill(0.004, 10), fill(15.0, 10); big = false)
+            check((l, Qc, tC, D, v, tl) -> MuRAT.murat_coda_constant(6, l, Qc, tC, tC .+ 10, D, v, tl),
+                  l, fill(0.004, 10), fill(15.0, 10), 0.8, 3.5, 1.0)
+            check((l, t0, E, Qc, tC, v, tl, D) -> MuRAT.murat_lsqlin_qmean(6, l, t0, E, Qc, tC, tC .+ 10, v, tl, D)[1:2],
+                  l, t0, E, fill(0.004, 10), fill(15.0, 10), 3.5, 1.0, 0.8)
         end
     end
 
@@ -610,18 +626,24 @@ using Random
             # Inversions
             @test relerr(col(m.Qc.modvQc, 4, sum), [1.305655834, 0.5233177057, 0.4931604237, 0.4463048146]) < 1e-4
             @test relerr(col(m.Qc.modvQc, 4, norm), [0.100165496, 0.04618515195, 0.02325580855, 0.01937129298]) < 1e-4
-            @test relerr(col(m.Q.modvQ, 4, sum), [0.1011495698, 0.02087928781, 0.2873608197, 0.1883815233]) < 1e-4
-            @test relerr(col(m.Q.modvQ, 4, norm), [0.0700753831, 0.02087928781, 0.05342019352, 0.03496021918]) < 1e-4
+            @test relerr(col(m.Q.modvQ, 4, sum), [5.008465463, 2.431912258, 0.9971703153, 0.8214902127]) < 1e-4
+            @test relerr(col(m.Q.modvQ, 4, norm), [0.864842335, 0.3677722604, 0.1294747856, 0.098545832]) < 1e-4
             @test relerr(col(m.PD.modvPeakDelay, 4, sum), [1.650676756, 0.08008874139, -0.6808983896, -13.55687695]) < 1e-4
             @test relerr(col(m.PD.modvPeakDelay, 4, norm), [0.8606954211, 0.6005918641, 0.5232081821, 2.332801464]) < 1e-4
             @test relerr(m.Qc.residualRedQc, [0.4662751311, 0.3071620966, 0.5724284881, 0.6768441778]) < 1e-4
-            @test relerr(m.Q.residualRedQ, [3.002767621, 1.705253492, 1.03454372, 1.01389597]) < 1e-4
+            @test relerr(m.Q.residualRedQ, [0.5540450585, 0.6952404816, 0.7356146794, 0.6985241536]) < 1e-4
+            # Coda normalization: theoretical diffusion constant (diffusionConstant =
+            # "Theoretical"), average Q⁻¹ for every frequency (MuRAT 4.1)
+            @test m.Q.estimatedDiffusion ≈ 2.5 ./ 3 ./ [0.12, 0.12, 0.1, 0.1] ./ [0.8, 0.6, 0.4, 0.2]
+            @test size(m.Q.averageQ) == (2, 2, 4)
+            @test relerr(m.Q.averageQ[2, 1, :], [0.03140665329, 0.01152422581, 0.004207288082, 0.003642508707]) < 1e-6
+            @test relerr(m.Q.codaConstants[2, :], [0.6355132749, 0.3124475733, 0.1538193118, 0.1096415143]) < 1e-6
             # Checkerboard outputs at 12 Hz depend on the FISTA step size, i.e. on the
             # randn stream, which differs between Julia 1.10 and 1.11+ (up to 6e-4)
             @test relerr(col(m.Qc.modvQc, 7, sum), [2.454344136, 1.396742116, 1.15520827, 0.636626406]) < 2e-3
             @test relerr(col(m.Qc.modvQc, 7, norm), [0.1651061696, 0.09115471964, 0.04968935036, 0.02639776702]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, sum), [2.410103727, 1.440559072, 1.103223179, 0.5856546121]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, norm), [0.1743420319, 0.09857796065, 0.05214242187, 0.02618740636]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, sum), [2.603757723, 1.534150159, 1.14228689, 0.6046779148]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, norm), [0.1882682577, 0.1042406336, 0.05410811635, 0.02702075337]) < 2e-3
 
             # Output files; the saved inverse run loads back
             @test isfile(joinpath("MSH", "TXT", "Qc_3_Hz.txt"))

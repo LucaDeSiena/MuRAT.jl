@@ -48,6 +48,9 @@ MuratInput(
     # Kernels: albedo and inverse extinction length per frequency
     albedo                 = [0.5, 0.5],
     iExtinctionLength      = [0.02, 0.02],
+    # Diffusion constant of the coda-normalization fit: "Inverted" (estimated) or
+    # "Theoretical" (D = vS / (3 B0 Le⁻¹), from albedo and inverse extinction length)
+    diffusionConstant      = "Inverted",
     kernelTreshold         = 1,
     # "differential" (MuRAT 4.0, default) or "middle" (MuRAT 3)
     kernelType             = "differential",

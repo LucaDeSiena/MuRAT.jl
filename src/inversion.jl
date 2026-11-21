@@ -433,16 +433,86 @@ function murat_inversion_qc(Ac, Qm, method, iter, RZZ, coordPrior, dampValue, sm
 end
 
 """
-    murat_lsqlin_qmean(cf, l, time0, rapsp, Qc, tCm, te) -> (d0, Q0, mDest)
+    murat_coda_constant(cf, l, Qc, tCm, te, D, v, tl) -> cCoda
 
-`Murat_lsqlinQmean`: average coda constant and Q from the coda-normalized
-energy ratios, data for the Q inversion and estimated diffusion constant.
-Returns `(d0, Q0, mDest)`, with `Q0 = [estimates variances]` (2×2).
-Coda normalization: log(E_direct/E_coda · l²)/(2π f) = c - t Q⁻¹, fitted by
-least squares over all traces (c = coda constant, Q⁻¹ = average inverse Q).
-The diffusion constant D is then searched on a grid so that the diffusive
-coda-energy model reproduces the estimated c (best D per trace, averaged).
-MATLAB: `Murat_lsqlinQmean.m` (unconstrained `lsqlin` = least squares here).
+`Murat_codaConstant`: coda constant of each ray from the diffusion model (Wu 1985;
+Wu and Aki 1988; Sato et al. 2012). The coda-normalization data
+d = log(E r²/Ec)/(2π f), with E the direct energy integrated over the body window
+`tl` and Ec the coda energy integrated over [tCm, te] and rescaled to `tl`
+(Ec = tl mean(E_D), as measured by `murat_body`), follow d = -t Q⁻¹ + cCoda with
+
+    cCoda = [1.5 log(4π D) - log(mean(t^-1.5 exp(-r²/(4 D t) - 2π f Qc t))) - log(4π v tl)] / (2π f),
+
+the mean taken over the coda window by the trapezoidal rule on 51 points, in
+logarithms (log-sum-exp) to avoid underflow.
+MATLAB: `Murat_codaConstant.m` (MuRAT 4.1); MuRAT 4.0 used the difference of the
+diffusive energies at the window ends (`(tCm + te)^-1.5` in the first term).
+
+# Arguments
+- `cf`: central frequency (Hz); `l`: ray lengths (km); `Qc`: inverse Qc per ray.
+- `tCm`, `te`: start and end of the coda window per ray (s).
+- `D`: diffusion constant (km²/s), scalar.
+- `v`: average S-wave velocity (km/s); `tl`: length of the body-wave window (s).
+
+# Returns
+- `cCoda`: coda constant per ray, `NaN` where it is not finite.
+"""
+function murat_coda_constant(cf, l, Qc, tCm, te, D, v, tl)
+    FT = float(promote_type(typeof(cf), eltype(l), eltype(Qc), eltype(tCm), eltype(te), typeof(D),
+                            typeof(v), typeof(tl)))
+    nT = 51
+    logF(t) = -FT(1.5) .* log.(t) .- l .^ 2 ./ (4 .* D .* t) .- FT(2π) * cf .* Qc .* t
+    tj(j) = tCm .+ (te .- tCm) .* (j - 1) ./ (nT - 1)
+    # Log of the trapezoidal mean of exp(logF) over the window: log-sum-exp
+    Xmax = fill(FT(-Inf), length(l))
+    for j in 1:nT
+        Xmax .= max.(Xmax, logF(tj(j)))
+    end
+    S = zeros(FT, length(l))
+    for j in 1:nT
+        S .+= (j == 1 || j == nT ? FT(0.5) : one(FT)) .* exp.(logF(tj(j)) .- Xmax)
+    end
+    logA = Xmax .+ log.(S) .- log(FT(nT - 1))
+    cCoda = (FT(1.5) * log(4FT(π) * D) .- logA .- log(4FT(π) * v * tl)) ./ (2FT(π) * cf)
+    cCoda[.!isfinite.(cCoda)] .= NaN
+    return cCoda
+end
+
+"""
+    fit_qmean(data, time0, cRay) -> (misfit, QiEst, varQi)
+
+Least-squares average inverse Q for `data - cRay = -time0 Q⁻¹`: estimate, sum of
+squared residuals and variance; `(Inf, NaN, NaN)` if a coda constant is `NaN`.
+MATLAB: local function `fitQ` in `Murat_lsqlinQmean.m` (MuRAT 4.1).
+"""
+function fit_qmean(data, time0, cRay)
+    T = float(eltype(data))
+    any(isnan, cRay) && return T(Inf), T(NaN), T(NaN)
+    dataQ = data .- cRay
+    G = -time0
+    GG = dot(G, G)
+    QiEst = dot(G, dataQ) / GG
+    res = G .* QiEst .- dataQ
+    misfit = dot(res, res)
+    dof = max(length(G) - 1, 1)
+    return misfit, QiEst, misfit / dof / GG
+end
+
+"""
+    murat_lsqlin_qmean(cf, l, time0, rapsp, Qc, tCm, te, v, tl, Dfix = nothing)
+        -> (d0, Q0, mDest, cRay)
+
+`Murat_lsqlinQmean`: average inverse Q from the coda-normalized energy ratios,
+data for the Q inversion and diffusion constant.
+The data log(E_direct/E_coda · l²)/(2π f) follow -t Q⁻¹ + cCoda, with the coda constant
+of each ray from the diffusion model (`murat_coda_constant`). For a given diffusion
+constant D the average Q⁻¹ is the least-squares fit after removing cCoda ray by ray.
+With `Dfix` (input `diffusionConstant = "Theoretical"`) D is fixed; otherwise
+(`"Inverted"`) D is the value minimizing the misfit on a logarithmic grid of 241
+values from 1e-3 to 1e3 km²/s, refined by `fminbnd` between the neighbours of the
+grid minimum.
+MATLAB: `Murat_lsqlinQmean.m` of MuRAT 4.1 (MuRAT 4.0 fitted a constant coda constant
+and searched D afterwards).
 
 # Arguments
 - `cf`: central frequency (Hz).
@@ -452,49 +522,44 @@ MATLAB: `Murat_lsqlinQmean.m` (unconstrained `lsqlin` = least squares here).
 - `Qc`: inverse Qc per trace.
 - `tCm`: coda start lapse time per trace (s).
 - `te`: coda end lapse time per trace (s), `tCm + codaWindow`.
+- `v`: average S-wave velocity (km/s).
+- `tl`: length of the body-wave window (s).
+- `Dfix`: fixed diffusion constant (km²/s), or `nothing` to estimate it.
 
 # Returns
-- `d0`: data for the Q inversion, log term minus the coda constant (nData).
-- `Q0`: 2 × 2; row 1 = coda constant, row 2 = average inverse Q;
-  column 1 = estimate, column 2 = variance.
-- `mDest`: mean estimated diffusion constant (km²/s).
+- `d0`: data for the Q inversion, log term minus the coda constant of each ray (nData).
+- `Q0`: 2 × 2, `[mean coda constant  0; average inverse Q  variance]`.
+- `mDest`: diffusion constant used (`Dfix` if given, km²/s).
+- `cRay`: coda constant per ray (nData).
 """
-function murat_lsqlin_qmean(cf, l, time0, rapsp, Qc, tCm, te)
+function murat_lsqlin_qmean(cf, l, time0, rapsp, Qc, tCm, te, v, tl, Dfix = nothing)
     FT = float(promote_type(typeof(cf), eltype(l), eltype(time0), eltype(rapsp), eltype(Qc),
-                            eltype(tCm), eltype(te)))
-    # Linear model data = c - t Q⁻¹ with unknowns [c, Q⁻¹]
+                            eltype(tCm), eltype(te), typeof(v), typeof(tl)))
     data = log.(rapsp .* l .^ 2) ./ (FT(2π) * cf)
-    G = hcat(ones(FT, length(time0)), -time0)
-    x = G \ data
-    # Parameter variances from the residual variance (dof = nData - 2)
-    res = G * x .- data
-    dof = max(size(G, 1) - 2, 1)
-    cov_x = (res' * res) / dof .* pinv(G' * G)
-    Q0 = hcat(x, diag(cov_x))
-    d0 = data .- Q0[1, 1]
-    cEst = Q0[1, 1]
-    # Grid search of D (linear grid 1e-3 to 1e3, 2000 values): for each trace
-    # the D whose diffusive coda constant (1.5 log(4πD) - log A)/(2πf) is
-    # closest to cEst; A = difference of the diffusion energy at the two
-    # coda times. MATLAB writes (tCm + te)^(-1.5) in the first term: kept.
-    # Ties keep the first (smallest) D and traces with A ≤ 0 everywhere get
-    # Ds[1], as MATLAB's min.
-    Ds = FT.(range(1e-3, 1e3, length = 2000))
-    Dest = zeros(FT, length(l))
-    for n in eachindex(l)
-        best, bestr = Ds[1], FT(Inf)
-        for D in Ds
-            A = (tCm[n] + te[n])^(-3 // 2) * exp(-l[n]^2 / (4D * te[n]) - FT(2π) * cf * Qc[n] * te[n]) -
-                tCm[n]^(-3 // 2) * exp(-l[n]^2 / (4D * tCm[n]) - FT(2π) * cf * Qc[n] * tCm[n])
-            A > 0 || continue
-            r = abs(cEst - (FT(1.5) / (FT(2π) * cf) * log(FT(4π) * D) - 1 / (FT(2π) * cf) * log(A)))
-            if isfinite(r) && r < bestr
-                best, bestr = D, r
-            end
-        end
-        Dest[n] = best
+    # Misfit of the average inverse Q fit for a diffusion constant D
+    codaFit(D) = fit_qmean(data, time0, murat_coda_constant(cf, l, Qc, tCm, te, D, v, tl))[1]
+    if Dfix !== nothing
+        mDest = Dfix
+    else
+        # Grid search over log10(D), then local refinement
+        logDs = FT.(range(-3, 3, length = 241))
+        misfit = [codaFit(FT(10)^x) for x in logDs]
+        all(isinf, misfit) &&
+            error("The coda constant is undefined for some rays for all diffusion constants at $cf Hz.")
+        # First minimum, as MATLAB min
+        iMin = argmin(misfit)
+        (iMin == 1 || iMin == length(logDs)) &&
+            @warn "The estimated diffusion constant at $cf Hz is at the edge of the search range [1e-3 1e3]."
+        iL, iR = max(iMin - 1, 1), min(iMin + 1, length(logDs))
+        mDest = FT(10)^fminbnd_matlab(x -> codaFit(FT(10)^x), logDs[iL], logDs[iR])
     end
-    return d0, Q0, mean(Dest)
+    cRay = murat_coda_constant(cf, l, Qc, tCm, te, mDest, v, tl)
+    any(isnan, cRay) &&
+        error(@sprintf("The coda constant is undefined for %d rays with the diffusion constant %.4g at %g Hz.",
+                       count(isnan, cRay), mDest, cf))
+    _, QiEst, varQi = fit_qmean(data, time0, cRay)
+    Q0 = [mean(cRay) zero(FT); QiEst varQi]
+    return data .- cRay, Q0, mDest, cRay
 end
 
 """
@@ -601,8 +666,9 @@ checkerboard and spike tests, for each frequency. Writes the result tables
 in `<label>/TXT` and the L-curve data in `<label>/Tests/LCurve`.
 Third stage of a run, after `murat_data` (measurements, rays, kernels,
 selection) and before `murat_summary` / `murat_plot`.
-MATLAB: `Murat_inversion.m`. Differences: the L-curves are stored in
-`m.Qc.lcurves` and written as text (MATLAB saves figures); the solver
+MATLAB: `Murat_inversion.m` of MuRAT 4.1 (relative damping, first-difference
+smoothing, coda constant per ray, `diffusionConstant`). Differences: the L-curves are
+stored in `m.Qc.lcurves` and written as text (MATLAB saves figures); the solver
 outputs/exit flags of the other methods are not stored; the FISTA random
 start comes from `seed`.
 
@@ -612,8 +678,10 @@ start comes from `seed`.
 
 # Returns
 - `m`, with `m.PD.modvPeakDelay` (nCells × 5 × nFreq), `m.Qc.modvQc` and
-  `m.Q.modvQ` (nCells × 9 × nFreq), relative misfits, damping values,
-  L-curves, coda constants, average Q and diffusion constant. Columns of
+  `m.Q.modvQ` (nCells × 9 × nFreq), relative misfits, relative damping values,
+  L-curves, coda constants (`m.Q.codaConstants`, 2 × nFreq: a priori, estimated),
+  average Q (`m.Q.averageQ`, 2 × 2 × nFreq, see `murat_lsqlin_qmean`) and diffusion
+  constant (`m.Q.estimatedDiffusion`, nFreq). Columns of
   `modv*[:, :, f]`: 1-3 lon, lat, altitude (m); 4 model (peak-delay
   variation, inverse Qc or inverse Q); 5 hit count (peak delay only, zero
   for Qc and Q); 6-7 checkerboard input/output; 8-9 spike input/output.
@@ -627,9 +695,16 @@ function murat_inversion(m::Murat; seed = 0)
     x, y, z = g.x, g.y, g.z
     nxyz = length(x) * length(y) * length(z)
     tWm = s.codaWindow
+    vS = s.averageVelocityS
+    tl = s.bodyWindow
     # Diffusion constant D = v_S / (3 Le⁻¹ B0) per frequency (Wu 1985; Wu and
-    # Aki 1988), from the S velocity, inverse extinction length and albedo
-    D = s.averageVelocityS ./ 3 ./ s.iExtinctionLength ./ s.albedo
+    # Aki 1988), from the S velocity, inverse extinction length and albedo;
+    # "Theoretical" fixes it in the coda-normalization fit, "Inverted" estimates it
+    D = vS ./ 3 ./ s.iExtinctionLength ./ s.albedo
+    diffMethod = lowercase(s.diffusionConstant)
+    diffMethod in ("inverted", "theoretical") ||
+        error("diffusionConstant must be \"Inverted\" or \"Theoretical\".")
+    fixD = diffMethod == "theoretical"
 
     # Data, matrices and selection masks from `murat_data` (rows = traces,
     # columns of the matrices = grid cells; rcXX = cells crossed, retainXX =
@@ -659,8 +734,8 @@ function murat_inversion(m::Murat; seed = 0)
     dValueQ = zeros(nFreq)
     cConstants = zeros(2, nFreq)
     lcurves = Dict{String,Any}()
-    averageQ = nothing
-    averageD = nothing
+    averageQ = zeros(2, 2, nFreq)
+    averageD = zeros(nFreq)
 
     # First-difference operator on the regular (metric) grid, for the Tikhonov
     # smoothing (MuRAT 4.1); restricted to the crossed cells in each inversion
@@ -727,24 +802,26 @@ function murat_inversion(m::Murat; seed = 0)
         coordQ = modvQ[rcq, 1:3, k]
         DQ_k = restrict_operator(Dgrid, rcq)
         te = tCm .+ tWm
-        # A priori coda constant per trace from the diffusion model with D_k
-        # (only printed and stored for comparison); Complex because the log
-        # argument can be negative, as MATLAB's log; the real part is used
-        cCoda = 1.5 / 2 / π / cf_k * log(4π * D_k) .-
-                1 / 2 / π / cf_k .* log.(Complex.(te .^ (-1.5) .* exp.(-l .^ 2 ./ 4 ./ D_k ./ te .-
-                                                                   2π * cf_k .* Qc_k .* te) .-
-                                                tCm .^ (-1.5) .* exp.(-l .^ 2 ./ 4 ./ D_k ./ tCm .-
-                                                                      2π * cf_k .* Qc_k .* tCm)))
-        # Estimated coda constant, average Q⁻¹ and diffusion constant
-        d0, Q0, mDest = murat_lsqlin_qmean(cf_k, l, time0_k, rapE_k, Qc_k, tCm, te)
+        # A priori coda constant per trace from the diffusion model with the
+        # theoretical D_k (printed and stored for comparison; NaN rays left out)
+        cCoda = murat_coda_constant(cf_k, l, Qc_k, tCm, te, D_k, vS, tl)
+        cPrior = mean(filter(!isnan, cCoda))
+        # Coda constant per ray (cSynth, also used by the synthetic tests), average
+        # Q⁻¹ and diffusion constant (fixed to D_k for "Theoretical")
+        Dfix_k = fixD ? D_k : nothing
+        d0, Q0, mDest, cSynth = murat_lsqlin_qmean(cf_k, l, time0_k, rapE_k, Qc_k, tCm, te, vS, tl, Dfix_k)
         cEst = Q0[1, 1]
-        cConstants[:, k] .= (mean(real.(cCoda)), cEst)
-        @printf("A priori and estimated coda constants are %.4g and %.4g at %g Hz\n",
-                mean(real.(cCoda)), cEst, cf_k)
-        @printf("A priori and estimated diffusion constants are %.4g and %.4g at %g Hz\n",
-                D_k, mDest, cf_k)
-        # Only the last frequency's values are kept (as MATLAB)
-        averageQ, averageD = Q0, mDest
+        cConstants[:, k] .= (cPrior, cEst)
+        @printf("A priori and estimated coda constants are %.4g and %.4g at %g Hz\n", cPrior, cEst, cf_k)
+        if fixD
+            @printf("Theoretical diffusion constant %.4g fixed in the inversion at %g Hz\n", D_k, cf_k)
+        else
+            @printf("A priori and estimated diffusion constants are %.4g and %.4g at %g Hz\n",
+                    D_k, mDest, cf_k)
+        end
+        # Every frequency is kept (MuRAT 4.1; 4.0 kept the last one)
+        averageQ[:, :, k] .= Q0
+        averageD[k] = mDest
         solQ, fvalQ, dQ, lcQ = murat_inversion_q(A_k, d0, rapE_k, s.inversionMethod, Q0,
                                                  s.MaximumIterations, coordQ,
                                                  valueat(s.dampingValueQ, k),
@@ -773,12 +850,13 @@ function murat_inversion(m::Murat; seed = 0)
         # Q tests reuse the Qc inputs (cols 6-8). MATLAB quirk kept: col 7 (the Qc
         # checkerboard output) is copied too, so cells not crossed by Q rays keep the
         # Qc output in modvQ col 7. Synthetic energy ratios
-        # E = exp(2πf (c + ∫Q⁻¹)) / l² go through the same coda-normalization
-        # fit and Q inversion as the real data
+        # E = exp(2πf (c + ∫Q⁻¹)) / l², with the coda constant c of each ray (MuRAT
+        # 4.1; 4.0 used the mean), go through the same coda-normalization fit and Q
+        # inversion as the real data
         modvQ[:, 6:8, k] .= modvQc[:, 6:8, k]
         re_checkQ = A_k * modvQ[rcq, 6, k]
-        synth = exp.(2π * cf_k .* (cEst .+ re_checkQ)) ./ l .^ 2
-        d0c, Q0c, _ = murat_lsqlin_qmean(cf_k, l, time0_k, synth, Qc_k, tCm, te)
+        synth = exp.(2π * cf_k .* (cSynth .+ re_checkQ)) ./ l .^ 2
+        d0c, Q0c, _ = murat_lsqlin_qmean(cf_k, l, time0_k, synth, Qc_k, tCm, te, vS, tl, Dfix_k)
         solcQ, _, _, _ = murat_inversion_q(A_k, d0c, rapE_k, s.inversionMethod, Q0c,
                                            s.MaximumIterations, coordQ, dQ,
                                            valueat(s.smoothingValueQ, k), DQ_k; rng = rng)
@@ -793,8 +871,8 @@ function murat_inversion(m::Murat; seed = 0)
                                                rng = rng)
             modvQc[rcqc, 9, k] .= sols
             re_spikeQ = A_k * modvQ[rcq, 8, k]
-            synth = exp.(2π * cf_k .* (cEst .+ re_spikeQ)) ./ l .^ 2
-            d0s, Q0s, _ = murat_lsqlin_qmean(cf_k, l, time0_k, synth, Qc_k, tCm, te)
+            synth = exp.(2π * cf_k .* (cSynth .+ re_spikeQ)) ./ l .^ 2
+            d0s, Q0s, _ = murat_lsqlin_qmean(cf_k, l, time0_k, synth, Qc_k, tCm, te, vS, tl, Dfix_k)
             solsQ, _, _, _ = murat_inversion_q(A_k, d0s, rapE_k, s.inversionMethod, Q0s,
                                                s.MaximumIterations, coordQ, dQ,
                                                valueat(s.smoothingValueQ, k), DQ_k; rng = rng)

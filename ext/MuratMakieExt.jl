@@ -542,14 +542,17 @@ function MuRAT.murat_plot(m::Murat; topo = nothing)
             # Coda normalization: corrected log-energy ratios (d0) against
             # travel time with the average Q⁻¹ line, and direct energy
             # (direct/coda over coda/noise ratio) against travel time.
-            # The ± in the title is Q0[2, 2], a variance, as in MATLAB
+            # The ± in the title is Q0[2, 2], a variance, as in MATLAB. As MuRAT 4.1,
+            # with the diffusion constant of the inversion (theoretical or estimated)
             mask = rtQ .& rtQc
             if sum(mask) > 2
                 t0q = m.rays.travelTime[mask]
                 tCm = m.Qc.tCoda[mask, k]
+                Dinv = m.Q.estimatedDiffusion
                 d0, Q0, _ = murat_lsqlin_qmean(f, m.rays.totalLengthRay[mask] ./ 1000, t0q,
                                                m.Q.energyRatioBodyCoda[mask, k], m.Qc.inverseQc[mask, k],
-                                               tCm, tCm .+ s.codaWindow)
+                                               tCm, tCm .+ s.codaWindow, s.averageVelocityS, s.bodyWindow,
+                                               Dinv isa AbstractVector ? Dinv[k] : nothing)
                 Ed = m.Q.energyRatioBodyCoda[mask, k] ./ m.Q.energyRatioCodaNoise[mask, k]
                 fig = Figure(size = (900, 800))
                 ax = Axis(fig[1, 1], xlabel = "Travel time (s)", ylabel = "Corrected log-energy ratio",
