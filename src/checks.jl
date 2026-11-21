@@ -14,7 +14,7 @@ const OUTPUT_FOLDERS = ["", "Rays", "Kernels", "Tests", "Tests/PeakDelay", "Test
 headers, builds the inversion grid and the velocity models.
 
 An existing output folder `label` is moved to the first free name among
-`label_old`, `label_old_2`, `label_old_3`, ... (nothing is deleted, as in MuRAT 4.1).
+`label_old1`, `label_old2`, ... (nothing is deleted, as in MuRAT 4.1).
 MATLAB: `Murat_checks.m`. Differences: derived settings are stored in `m.grid` (MATLAB
 adds them to `Murat.input`); header times are stored as field names (`"a"`), not as
 `"SAChdr.times.a"`; the header table is a tab-separated `Tests/DataHeaders.txt`
@@ -39,11 +39,11 @@ function murat_checks(input::MuratInput)
 
     # Output folders
     if isdir(s.label)
-        old = s.label * "_old"
         k = 1
+        old = s.label * "_old1"
         while ispath(old)
             k += 1
-            old = s.label * "_old_$k"
+            old = s.label * "_old$k"
         end
         mv(s.label, old)
         @info "Folder \"$(s.label)\" found: moved to \"$old\""
@@ -177,28 +177,30 @@ function murat_modv1d(modvXYZ, modvOriginal, PorS, origin)
     return modv, pvel, modvPlot
 end
 
-# Lon/lat of grid points in meters from the origin (as MuRAT, with atan(x/y))
+# Lon/lat of grid points in meters from the origin (as MuRAT 4.1, with atan2(x, y))
 """
     plot_coordinates(modv, origin, az_nan) -> n×4 matrix
 
 Converts the planar coordinates of an n×4 model `[x y z v]` (m from `origin`) to
 `[lon lat z v]` (degrees), moving from the origin by distance `sqrt(x²+y²)` and
-azimuth `atan(x/y)` on the WGS84 ellipsoid.
+azimuth `atan2(x, y)` on the WGS84 ellipsoid.
 MATLAB: the "Change to lat/lon for plotting" blocks of `Murat_modv1D.m` and
-`Murat_modv3D.m`, reproduced exactly: `atan(x/y)` (not `atan(x, y)`) is used, so
-azimuths are only in (-90°, 90°).
+`Murat_modv3D.m` of MuRAT 4.1 (4.0 used `atan(x/y)`; the same azimuths on the
+inversion grid, which lies east and north of the origin, except at the origin node,
+where `atan(0/0)` was NaN). The NaN branch of MATLAB is kept although `atan2` never
+returns NaN here.
 
 # Arguments
 - `modv`: n×4 `[x y z v]`, x east and y north of the origin (m).
 - `origin`: `[lat, lon, ...]` (degrees).
-- `az_nan`: azimuth used where `x/y` is NaN (node at the origin): 0.0 as in
-  `Murat_modv1D`, 45.0 as in `Murat_modv3D` (which also sets the distance to 1 m).
+- `az_nan`: azimuth used where the azimuth is NaN: 0.0 as in `Murat_modv1D`, 45.0 as
+  in `Murat_modv3D` (which also sets the distance to 1 m); unused with `atan2`.
 """
 function plot_coordinates(modv, origin, az_nan)
     out = similar(modv)
     for k in axes(modv, 1)
         d = sqrt(modv[k, 1]^2 + modv[k, 2]^2)
-        az = rad2deg(atan(modv[k, 1] / modv[k, 2]))
+        az = rad2deg(atan(modv[k, 1], modv[k, 2]))
         if isnan(az)
             az = az_nan
             az_nan == 45.0 && (d = 1.0)

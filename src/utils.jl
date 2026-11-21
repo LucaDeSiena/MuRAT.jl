@@ -273,10 +273,11 @@ function sortrows_matlab(A::AbstractMatrix, cols::AbstractVector{<:Integer})
 end
 
 """
-    unique_rows_stable(A) -> Matrix
+    unique_rows_stable(A) -> (Matrix, Vector{Int})
 
-Unique rows of `A` in order of first appearance (MATLAB `'rows','stable'`).
-MATLAB: `unique(A, 'rows', 'stable')`, in `Murat_declustering.m`.
+Unique rows of `A` in order of first appearance (MATLAB `'rows','stable'`), and the
+index in `A` of each of them (first occurrence).
+MATLAB: `[C, ia] = unique(A, 'rows', 'stable')`, in `Murat_declustering.m`.
 """
 function unique_rows_stable(A::AbstractMatrix)
     seen = Set{Vector{Float64}}()
@@ -288,7 +289,7 @@ function unique_rows_stable(A::AbstractMatrix)
             push!(keep, i)
         end
     end
-    return A[keep, :]
+    return A[keep, :], keep
 end
 
 """

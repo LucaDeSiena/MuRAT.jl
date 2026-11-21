@@ -200,6 +200,9 @@ MATLAB: `Murat_declustering.m`. The MATLAB quirks are kept: the cell is located
 from the event position, stations are identified by their latitude only, the
 `"Linear"` test never matches `"Linearized"` (so 1/uncertainty is always used),
 and the latitude/longitude step counts follow the original code (see README).
+As MuRAT 4.1, recordings with identical locations are reduced to the first one and
+the uncertainty and returned index are those of that recording (MuRAT 4.0 used the
+position in the reduced list as recording index).
 Since MuRAT 4.1 stores the `"Linearized"` Qc uncertainty as `|R|` (4.0: `1/|R|`),
 keeping the largest 1/uncertainty keeps the pair with the *smallest* correlation
 coefficient (MATLAB 4.1 behaviour, kept).
@@ -224,19 +227,21 @@ function murat_declustering(origin, ending, x, y, z, QcM, uncertainty, locations
     lat_grid = collect(range(origin[2], ending[2], length = lat_step))
     lon_grid = collect(range(origin[1], ending[1], length = lon_step))
     z_grid = -collect(range(origin[3], ending[3], length = z_step))
-    # One row per event-station pair; f below indexes these unique rows
-    loc = unique_rows_stable(locationsDeg)
+    # One row per event-station pair; f below indexes these unique rows and idx
+    # maps them back to the recordings (MuRAT 4.1; 4.0 used f as recording index)
+    loc, idx = unique_rows_stable(locationsDeg)
     indKeep = falses(length(uncertainty))
     kept = zeros(0, 8)
     # For each refined cell: events strictly inside it; append 1/uncertainty (column 7)
-    # and row index (column 8), sort by station latitude then column 7, and keep the
-    # last row per station, i.e. the largest 1/uncertainty
+    # and recording index (column 8), sort by station latitude then column 7, and keep
+    # the last row per station, i.e. the largest 1/uncertainty
     for i in 1:lon_step-1, j in 1:lat_step-1, k in 1:z_step-1
         f = @views findall((loc[:, 1] .> lon_grid[i]) .& (loc[:, 1] .< lon_grid[i+1]) .&
                            (loc[:, 2] .> lat_grid[j]) .& (loc[:, 2] .< lat_grid[j+1]) .&
                            (loc[:, 3] .> z_grid[k]) .& (loc[:, 3] .< z_grid[k+1]))
         isempty(f) && continue
-        ev = hcat(loc[f, :], QcM == "Linear" ? uncertainty[f] : 1 ./ uncertainty[f], f)
+        orig = idx[f]
+        ev = hcat(loc[f, :], QcM == "Linear" ? uncertainty[orig] : 1 ./ uncertainty[orig], orig)
         d, _ = sortrows_matlab(ev, [4, 7])
         ia = unique_last_indices(d[:, 4])
         kept = vcat(kept, d[ia, :])

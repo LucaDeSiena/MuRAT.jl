@@ -375,6 +375,13 @@ using Random
         RZZ = [fill(10.0, 11); 10; 1000]
         @test MuRAT.murat_retain_qc(0.006, Qm, RZZ, "Linearized") == [trues(10); 0; 0; 0]
 
+        # Declustering keeps, per station and cell, the smallest uncertainty; a repeated
+        # location (rows 1 and 2) uses the first recording's uncertainty and index
+        # (MuRAT 4.1; 4.0 indexed the uncertainties by the reduced list: [0, 1, 1, 0])
+        loc = [0.5 0.5 5000 0.2 0.2 0; 0.5 0.5 5000 0.2 0.2 0; 0.5 0.5 5000 0.3 0.3 0; 0.6 0.6 5000 0.2 0.2 0]
+        @test MuRAT.murat_declustering([0, 0, 0], [1, 1, -10000], [0, 1], [0, 1], [0, -10000], "NonLinear",
+                                       [0.5, 0.1, 0.2, 0.3], loc, 1) == [0, 0, 1, 1]
+
         # Peak delay: robust line in log-log, the outlier and invalid data are not kept
         n = 20
         tp = collect(range(0.2, 1.2, length = n))
@@ -518,35 +525,35 @@ using Random
             # Data stage
             @test length(m.grid.listSac) == 448
             @test sumk(m.PD.retainPeakDelay) == [416, 402, 410, 420]
-            @test sumk(m.Qc.retainQc) == [146, 247, 222, 227]
-            @test sumk(m.Q.retainQ) == [148, 204, 241, 238]
+            @test sumk(m.Qc.retainQc) == [145, 247, 228, 234]
+            @test sumk(m.Q.retainQ) == [143, 202, 242, 238]
             @test sumk(m.PD.raysPeakDelay) == [169, 168, 167, 165]
-            @test sumk(m.Qc.raysQc) == [505, 562, 573, 584]
-            @test sumk(m.Q.raysQ) == [137, 158, 164, 165]
+            @test sumk(m.Qc.raysQc) == [506, 562, 578, 587]
+            @test sumk(m.Q.raysQ) == [139, 159, 165, 166]
             @test size(m.Qc.modvQc) == size(m.Q.modvQ) == (720, 9, 4)
             @test size(m.PD.modvPeakDelay) == (720, 5, 4)
             @test relerr([sum(m.Qc.inverseQc[m.Qc.retainQc[:, k], k]) for k in 1:4],
-                         [1.35352, 1.06737, 0.32036, 0.19344]) < 1e-6
+                         [1.35968, 1.06533, 0.32509, 0.20108]) < 1e-6
             @test sum(m.rays.totalLengthRay) ≈ 7.3918258021e6 rtol = 1e-6
             @test sum(m.PD.inversionMatrixPeakDelay) ≈ 7391.8258021 rtol = 1e-6
             @test relerr(m.PD.fitrobust, [0.3208804066 0.5927370014 0.6183381918 0.6384875599;
                                           0.3269452372 0.09979159832 0.06098681161 0.03825904072]) < 1e-6
 
             # Inversions
-            @test relerr(col(m.Qc.modvQc, 4, sum), [1.303190823, 0.4951495328, 0.4947109746, 0.4444420459]) < 1e-4
-            @test relerr(col(m.Qc.modvQc, 4, norm), [0.1010172599, 0.04598339254, 0.02333594715, 0.01933689246]) < 1e-4
-            @test relerr(col(m.Q.modvQ, 4, sum), [0.01002763319, 0.02599918901, 0.22932669, 0.2151998841]) < 1e-4
-            @test relerr(col(m.Q.modvQ, 4, norm), [0.01002763319, 0.02552248774, 0.04699200722, 0.03612701581]) < 1e-4
+            @test relerr(col(m.Qc.modvQc, 4, sum), [1.305655834, 0.5233177057, 0.4931604237, 0.4463048146]) < 1e-4
+            @test relerr(col(m.Qc.modvQc, 4, norm), [0.100165496, 0.04618515195, 0.02325580855, 0.01937129298]) < 1e-4
+            @test relerr(col(m.Q.modvQ, 4, sum), [0.1011495698, 0.02087928781, 0.2873608197, 0.1883815233]) < 1e-4
+            @test relerr(col(m.Q.modvQ, 4, norm), [0.0700753831, 0.02087928781, 0.05342019352, 0.03496021918]) < 1e-4
             @test relerr(col(m.PD.modvPeakDelay, 4, sum), [1.650676756, 0.08008874139, -0.6808983896, -13.55687695]) < 1e-4
             @test relerr(col(m.PD.modvPeakDelay, 4, norm), [0.8606954211, 0.6005918641, 0.5232081821, 2.332801464]) < 1e-4
-            @test relerr(m.Qc.residualRedQc, [0.4877983988, 0.2832440394, 0.5469356677, 0.6999580627]) < 1e-4
-            @test relerr(m.Q.residualRedQ, [6.909568102, 1.73433001, 1.049661175, 0.9736212599]) < 1e-4
+            @test relerr(m.Qc.residualRedQc, [0.4662751311, 0.3071620966, 0.5724284881, 0.6768441778]) < 1e-4
+            @test relerr(m.Q.residualRedQ, [3.002767621, 1.705253492, 1.03454372, 1.01389597]) < 1e-4
             # Checkerboard outputs at 12 Hz depend on the FISTA step size, i.e. on the
             # randn stream, which differs between Julia 1.10 and 1.11+ (up to 6e-4)
-            @test relerr(col(m.Qc.modvQc, 7, sum), [2.318847755, 1.377065561, 1.227133667, 0.6337615872]) < 2e-3
-            @test relerr(col(m.Qc.modvQc, 7, norm), [0.1557346966, 0.09077406624, 0.05302318528, 0.02634700642]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, sum), [2.210412109, 1.419849466, 1.166736856, 0.5827499539]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, norm), [0.1617029183, 0.09794775008, 0.05540690866, 0.02617387161]) < 2e-3
+            @test relerr(col(m.Qc.modvQc, 7, sum), [2.454344136, 1.396742116, 1.15520827, 0.636626406]) < 2e-3
+            @test relerr(col(m.Qc.modvQc, 7, norm), [0.1651061696, 0.09115471964, 0.04968935036, 0.02639776702]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, sum), [2.410103727, 1.440559072, 1.103223179, 0.5856546121]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, norm), [0.1743420319, 0.09857796065, 0.05214242187, 0.02618740636]) < 2e-3
 
             # Output files; the saved inverse run loads back
             @test isfile(joinpath("MSH", "TXT", "Qc_3_Hz.txt"))
@@ -554,12 +561,12 @@ using Random
             @test isfile(joinpath("MSH", "temp", "Murat_inverse.jld2"))
             @test murat_load(joinpath("MSH", "temp", "Murat_inverse.jld2")).Qc.modvQc == m.Qc.modvQc
 
-            # A new run keeps the earlier output folders (MSH_old, MSH_old_2, ...)
-            for old in ("MSH_old", "MSH_old_2")
+            # A new run keeps the earlier output folders (MSH_old1, MSH_old2, ...)
+            for old in ("MSH_old1", "MSH_old2")
                 @test_logs (:info, "Folder \"MSH\" found: moved to \"$old\"") warnings... murat_checks(input)
             end
-            @test isfile(joinpath("MSH_old", "temp", "Murat_inverse.jld2"))
-            @test isdir("MSH_old_2") && isdir("MSH")
+            @test isfile(joinpath("MSH_old1", "temp", "Murat_inverse.jld2"))
+            @test isdir("MSH_old2") && isdir("MSH")
 
             # Ray matrices are stored sparse
             @test m.PD.inversionMatrixPeakDelay isa MuRAT.SparseMatrixCSC

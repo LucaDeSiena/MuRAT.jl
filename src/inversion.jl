@@ -203,19 +203,18 @@ end
     murat_smoothing(coordPrior, smoothValue, sigmaM) -> C
 
 `Murat_smoothing`: Gaussian smoothing (covariance) matrix between grid
-nodes (`coordPrior`: lat, lon in degrees, z in m).
-MATLAB: `Murat_smoothing.m`. The distance between nodes is the great-circle
+nodes (`coordPrior`: lon, lat in degrees, z in m).
+MATLAB: `Murat_smoothing.m` of MuRAT 4.1 (4.0 read column 1 as latitude and column 2
+as longitude, while the callers pass lon, lat). The distance between nodes is the great-circle
 (haversine) horizontal distance combined with the vertical difference.
 Deliberate difference: when `smoothValue === nothing`, MATLAB indexes
 `nearestVals(idx(1))`, which can fail or pick the wrong node; here the first
 node at the nearest different depth is used.
-Note: in the Tikhonov method the matrix is computed by `murat_inversion_qc`
-but not used by the solver (as in MATLAB, where the smoothing term is
-commented out in `Murat_tikhonovQc.m`).
+Not used by the Tikhonov method (MATLAB uses it for the other inversion methods).
 
 # Arguments
-- `coordPrior`: N × 3 node coordinates; columns 1-2 in degrees (read as lat,
-  lon as documented in MATLAB), column 3 in m.
+- `coordPrior`: N × 3 node coordinates; column 1 longitude, column 2 latitude
+  (degrees), column 3 in m (`modvQc[:, 1:3]`).
 - `smoothValue`: correlation length in km, or `nothing` for 3 × the depth step
   of the grid.
 - `sigmaM`: model variance (scales the whole matrix).
@@ -228,8 +227,8 @@ function murat_smoothing(coordPrior, smoothValue, sigmaM)
     # Mean Earth radius (km)
     FT = float(eltype(coordPrior))
     Rk = FT(6371)
-    lat = deg2rad.(coordPrior[:, 1])
-    lon = deg2rad.(coordPrior[:, 2])
+    lon = deg2rad.(coordPrior[:, 1])
+    lat = deg2rad.(coordPrior[:, 2])
     z = coordPrior[:, 3] ./ 1000
     # Pairwise horizontal distances (km) by the haversine formula
     dlat = lat .- lat'

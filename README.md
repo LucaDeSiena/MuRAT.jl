@@ -201,8 +201,8 @@ In Julia the results are in the same places as in the MATLAB structure
 
 ### Files and folders
 
-- An existing `label` folder is moved to the first free name among `label_old`,
-  `label_old_2`, ... (as MATLAB MuRAT 4.1; nothing is deleted). Intermediate
+- An existing `label` folder is moved to the first free name among `label_old1`,
+  `label_old2`, ... (as MATLAB MuRAT 4.1; nothing is deleted). Intermediate
   results are compressed JLD2 files in `label/temp` instead of
   `.mat` files in `./temp`, and `Murat_inverse.jld2` contains only the inversion
   results instead of repeating the whole structure. To redo only the inversion,
@@ -246,8 +246,7 @@ assignment in `Murat_segments` (sub-segments go to the cell after the one
 containing their midpoint, and only ray points with positive x and y are used);
 the units of the second branch of `Murat_traveling`; the L-curve without the
 residual outside the range of the matrix (MATLAB passes the full `U` of the
-SVD); `atan(x/y)` instead of `atan2` when converting grid points to lon/lat; the
-declustering grid (latitude and longitude steps follow the original code); only
+SVD); the declustering grid (latitude and longitude steps follow the original code); only
 the first column of the first Paasschens sample is corrected; the `"Linearized"` Qc
 uncertainty is stored as the correlation coefficient `|R|` (MuRAT 4.1; 4.0 stored
 `1/|R|`) and the Qc inversion is weighted by its square, while `Murat_retainQc`,
