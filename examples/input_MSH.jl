@@ -89,6 +89,11 @@ MuratInput(
     smoothingValueQc       = [0, 0, 0, 0],
     dampingValueQ          = nothing,
     smoothingValueQ        = [0, 0, 0, 0],
+    # Damping sweep: one run per relative damping value (for Qc and Q at all
+    # frequencies), results in <label>_damp_<value>; nothing = a single run with the
+    # damping values above. To compare several values, use e.g.
+    # dampingSweepValues   = [0.03, 0.1, 0.3],
+    dampingSweepValues     = nothing,
 
     # Synthetic tests: checkerboard block size and spike [lat, lon, altitude]
     sizeCheck              = 2,

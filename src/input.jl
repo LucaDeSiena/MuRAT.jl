@@ -50,6 +50,9 @@ Fields without a default are mandatory keywords.
   between adjacent grid nodes (`nothing` or 0 = no smoothing; with smoothing and
   `nothing` damping the damping is 0). Damping values of MuRAT 4.0 input files were
   absolute and are not interchangeable.
+  `dampingSweepValues`: relative damping values for a damping sweep (one run per
+  value, for Qc and Q at all frequencies, in the folders `<label>_damp_<value>`; see
+  [`murat_damping_runs`](@ref)); `nothing` (default) for a single run.
 - `sizeCheck`: checkerboard block size in nodes (2 or 4); `spikeLocationOrigin`,
   `spikeLocationEnd` (`[lat, lon, altitude in m]`), `spikeValue`: spike test.
 - `Plot*`: 1 to create the corresponding figures, 0 to skip them.
@@ -122,6 +125,8 @@ Base.@kwdef mutable struct MuratInput
     smoothingValueQc::Union{Nothing,Vector{Float64}} = nothing
     dampingValueQ::Union{Nothing,Vector{Float64}} = nothing
     smoothingValueQ::Union{Nothing,Vector{Float64}} = nothing
+    # Damping sweep (MuRAT 4.1): one run per value, nothing = single run
+    dampingSweepValues::Union{Nothing,Vector{Float64}} = nothing
     # Synthetic tests
     sizeCheck::Int = 2
     spikeLocationOrigin::Union{Nothing,Vector{Float64}} = nothing

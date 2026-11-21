@@ -654,6 +654,31 @@ using Random
             @test isfile(joinpath("MSH", "temp", "Murat_inverse.jld2"))
             @test murat_load(joinpath("MSH", "temp", "Murat_inverse.jld2")).Qc.modvQc == m.Qc.modvQc
 
+            # Damping sweep (MuRAT 4.1): the run with the default damping 0.1 gives the
+            # same models; damping 1 shrinks the Q model; m is not modified
+            mq = copy(m.Q.modvQ)
+            silent(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+            sw = deepcopy(input)
+            sw.dampingSweepValues = m.input.dampingSweepValues = [0.1, 1]
+            ml, runs = silent(() -> redirect_stdout(() -> murat_damping_runs(m, "sweep"; plots = false), devnull))
+            m.input.dampingSweepValues = nothing
+            @test [r.label for r in runs] == ["sweep_damp_0p1", "sweep_damp_1"]
+            @test ml.input.label == "sweep_damp_1" && ml.Q.dampingValueQ == ml.Qc.dampingValueQc == fill(1.0, 4)
+            @test m.input.label == "MSH" && m.Q.modvQ == mq
+            m01 = murat_load(runs[1].cacheFile)
+            @test m01.Qc.modvQc == m.Qc.modvQc && m01.Q.modvQ == m.Q.modvQ
+            @test norm(ml.Q.modvQ[:, 4, :]) < norm(m.Q.modvQ[:, 4, :])
+            @test isfile(joinpath("sweep_damp_1", "TXT", "Q_3_Hz.txt"))
+            @test isfile(joinpath("sweep_damp_1", "Tests", "DataHeaders.txt"))
+            # Before the data stage: existing run folders are archived, label = first run
+            sw.label = "sweep"
+            redirect_stdout(() -> murat_damping_runs(sw), devnull)
+            @test sw.label == "sweep_damp_0p1" && isdir("sweep_damp_1_old") && !isdir("sweep_damp_1")
+            sw.dampingSweepValues = [0.1, 0.1]
+            @test_throws ErrorException murat_damping_runs(sw)
+            sw.dampingSweepValues = [-0.1]
+            @test_throws ErrorException murat_damping_runs(sw)
+
             # A new run keeps the earlier output folders (MSH_old1, MSH_old2, ...)
             for old in ("MSH_old1", "MSH_old2")
                 @test_logs (:info, "Folder \"MSH\" found: moved to \"$old\"") warnings... murat_checks(input)
