@@ -309,6 +309,45 @@ using Random
         @test Q0[1, 1] ≈ c && Q0[2, 1] ≈ Qi
         @test all(abs.(Q0[:, 2]) .< 1e-20) && d0 ≈ -t0 .* Qi
         @test 1e-3 <= mD <= 1e3
+
+        # Relative damping, warm start and iteration-limit warning (MATLAB
+        # Tests/TestRelativeDamping.m): random non-negative ray lengths through 40 cells
+        function problem(seed)
+            r = Random.MersenneTwister(seed)
+            A = rand(r, 120, 40) .* (rand(r, 120, 40) .< 0.3)
+            return A, 0.004 .+ 0.002 .* rand(r, 40)
+        end
+        quiet(f) = redirect_stdout(f, devnull)          # inversions print ||A|| and damping
+        A, mt = problem(1)
+        @test_logs (:warn, r"maximum of 2 iterations") MuRAT.tikhonov_nonneg_fista(A, A * mt, 1e-6; maxit = 2, tol = 1e-12)
+        # From the exact solution of a consistent undamped problem FISTA stops at once
+        A, mt = problem(2)
+        x = @test_logs MuRAT.tikhonov_nonneg_fista(A, A * mt, 0.0; maxit = 5, tol = 1e-7, x0 = mt)
+        @test x ≈ mt rtol = 1e-6
+        # Q: scaling A and the data does not change the model
+        A, mt = problem(3)
+        d0, Q0 = -A * mt, [0 0; mean(mt) 0]
+        invq(A, d, damp) = quiet(() -> MuRAT.murat_inversion_q(A, d, nothing, "Tikhonov", Q0, 5000, nothing, damp,
+                                                               nothing; rng = Random.MersenneTwister(1)))[1]
+        for c in (1e-3, 1e3)
+            @test invq(-c .* A, c .* d0, 0.1) ≈ invq(-A, d0, 0.1) rtol = 1e-4
+        end
+        # Qc: larger data weights scale the weighted matrix and data alike
+        A, mt = problem(4)
+        Qm = A * mt ./ vec(sum(A, dims = 2))
+        invqc(RZZ) = quiet(() -> MuRAT.murat_inversion_qc(A, Qm, "Tikhonov", 5000, RZZ, nothing, 0.1, nothing;
+                                                           rng = Random.MersenneTwister(1)))[1]
+        @test invqc(ones(120) ./ 30) ≈ invqc(ones(120)) rtol = 1e-4
+        # More damping: smaller model norm, larger misfit
+        A, mt = problem(5)
+        d0 = -A * mt .* (1 .+ 0.05 .* randn(Random.MersenneTwister(6), 120))
+        Q0 = [0 0; mean(mt) 0]
+        sols = [invq(-A, d0, dv) for dv in (0.03, 0.1, 0.3, 1)]
+        @test all(diff(norm.(sols)) .< 0)
+        @test all(diff([norm(-A * q - d0) for q in sols]) .> 0)
+        # Default relative damping 0.1, returned as used
+        @test quiet(() -> MuRAT.murat_inversion_q(-A, d0, nothing, "Tikhonov", Q0, 5000, nothing, nothing, nothing;
+                                                  rng = Random.MersenneTwister(1)))[3] == 0.1
     end
 
     @testset "data selection" begin
@@ -444,8 +483,10 @@ using Random
                   A, b, 0.3, ones(6); big = false)
             Ac, Qm, RZZ = A ./ sum(A, dims = 2), 0.004 .+ 0.001 .* rand(rng, 30), 1 .+ rand(rng, 30)
             coord = hcat(46 .+ 0.01 .* (1:6), -122 .+ 0.02 .* (1:6), -1000.0 .* [1, 1, 2, 2, 3, 3])
-            check((Ac, Qm, RZZ, coord) -> MuRAT.murat_inversion_qc(Ac, Qm, "Tikhonov", 3000, RZZ, coord, nothing, 5.0;
-                                                                   rng = Random.MersenneTwister(2))[1:3],
+            check((Ac, Qm, RZZ, coord) -> redirect_stdout(devnull) do
+                      MuRAT.murat_inversion_qc(Ac, Qm, "Tikhonov", 3000, RZZ, coord, nothing, 5.0;
+                                               rng = Random.MersenneTwister(2))[1:3]
+                  end,
                   Ac, Qm, RZZ, coord; big = false)
             check(MuRAT.murat_smoothing, coord, 5.0, 0.3; rtol = 1e-4)
             l = collect(10.0:5:55)
@@ -487,20 +528,20 @@ using Random
                                           0.3269452372 0.09979159832 0.06098681161 0.03825904072]) < 1e-6
 
             # Inversions
-            @test relerr(col(m.Qc.modvQc, 4, sum), [2.677583268, 1.748514188, 1.745916960, 1.291642222]) < 1e-4
-            @test relerr(col(m.Qc.modvQc, 4, norm), [0.2514407855, 0.2494096454, 0.3785284330, 0.2621394849]) < 1e-4
-            @test relerr(col(m.Q.modvQ, 4, sum), [0.01037743536, 0.02635964357, 0.4987664928, 0.5382923946]) < 1e-4
-            @test relerr(col(m.Q.modvQ, 4, norm), [0.01037743536, 0.02599702638, 0.1645019951, 0.1336993624]) < 1e-4
+            @test relerr(col(m.Qc.modvQc, 4, sum), [0.5906162128, 0.5296298829, 0.2810424622, 0.25959821]) < 1e-4
+            @test relerr(col(m.Qc.modvQc, 4, norm), [0.09687909178, 0.07032081353, 0.04254329768, 0.01749061026]) < 1e-4
+            @test relerr(col(m.Q.modvQ, 4, sum), [0.01002763319, 0.02599918901, 0.22932669, 0.2151998841]) < 1e-4
+            @test relerr(col(m.Q.modvQ, 4, norm), [0.01002763319, 0.02552248774, 0.04699200722, 0.03612701581]) < 1e-4
             @test relerr(col(m.PD.modvPeakDelay, 4, sum), [1.650676756, 0.08008874139, -0.6808983896, -13.55687695]) < 1e-4
             @test relerr(col(m.PD.modvPeakDelay, 4, norm), [0.8606954211, 0.6005918641, 0.5232081821, 2.332801464]) < 1e-4
-            @test relerr(m.Qc.residualRedQc, [0.0001422458289, 0.001075740542, 0.03318964198, 0.2158518322]) < 1e-4
-            @test relerr(m.Q.residualRedQ, [6.909576230, 1.734234618, 1.041636820, 0.9508465469]) < 1e-4
+            @test relerr(m.Qc.residualRedQc, [0.002306641041, 0.009000506583, 0.06531786753, 0.5646553644]) < 1e-4
+            @test relerr(m.Q.residualRedQ, [6.909568102, 1.73433001, 1.049661175, 0.9736212599]) < 1e-4
             # Checkerboard outputs at 12 Hz depend on the FISTA step size, i.e. on the
             # randn stream, which differs between Julia 1.10 and 1.11+ (up to 6e-4)
-            @test relerr(col(m.Qc.modvQc, 7, sum), [2.313285798, 1.896230136, 1.484798578, 0.6022232491]) < 2e-3
-            @test relerr(col(m.Qc.modvQc, 7, norm), [0.1684334552, 0.1102552849, 0.07376478557, 0.02937333197]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, sum), [2.152031900, 1.851671261, 1.423997335, 0.5735752557]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, norm), [0.1700927561, 0.1162407814, 0.07443179288, 0.02966453109]) < 2e-3
+            @test relerr(col(m.Qc.modvQc, 7, sum), [0.5458584981, 0.3704928395, 0.5856276543, 0.2696271564]) < 2e-3
+            @test relerr(col(m.Qc.modvQc, 7, norm), [0.08240962209, 0.04762220982, 0.03662996621, 0.01579541891]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, sum), [1.149142151, 0.8550423687, 0.6522053479, 0.2895418933]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, norm), [0.1267826134, 0.08105376059, 0.04429751349, 0.0184248648]) < 2e-3
 
             # Output files; the saved inverse run loads back
             @test isfile(joinpath("MSH", "TXT", "Qc_3_Hz.txt"))

@@ -7,31 +7,36 @@
 # with non-negativity, solved by FISTA. Entry point: `murat_inversion(m)`.
 
 """
-    tikhonov_nonneg_fista(A, b, lambda; maxit = 200, tol = 1e-6, rng) -> x
+    tikhonov_nonneg_fista(A, b, lambda; maxit = 200, tol = 1e-6, x0 = nothing, rng) -> x
 
 `Murat_tikhonov_nonneg_fista`: minimizes ||A x - b||² + λ²||x||² with
 x ≥ 0 by FISTA. The step comes from a power-method estimate of the
 Lipschitz constant started from a random vector.
 This is the solver behind every Tikhonov inversion in MuRAT (Qc, Q and the
-synthetic tests). MATLAB: `Murat_tikhonov_nonneg_fista.m` with the identity
-regularizer (L = I), which is the only one MuRAT uses; MATLAB passes function
+synthetic tests). MATLAB: `Murat_tikhonov_nonneg_fista.m` of MuRAT 4.1 with the identity
+regularizer (L = I); MATLAB passes function
 handles for A, A', L, L', here `A` is a matrix (dense or sparse). When nData ≥ nModel,
 A'A is formed once (cheaper products, results change only by rounding).
 The random start uses `rng`, so results cannot be bit-identical to MATLAB
 (only the step size depends on it).
+As in MuRAT 4.1, the iteration starts from `x0` projected onto x ≥ 0 (MuRAT 4.0
+started from zero), stops on the relative step size and warns when it reaches
+`maxit`. MATLAB quirk kept: the warning is also given when the stopping test is met
+exactly at iteration `maxit`.
 
 # Arguments
 - `A`: forward matrix (nData × nModel).
 - `b`: data vector (nData).
 - `lambda`: damping parameter λ (the penalty is λ²||x||²).
 - `maxit`: maximum number of FISTA iterations.
-- `tol`: stop when ||x_new - x|| ≤ tol · max(1, ||x||).
+- `tol`: stop when ||x_new - x|| ≤ tol · max(||x_new||, eps).
+- `x0`: starting model (nModel), `nothing` for zeros.
 - `rng`: random number generator for the power-method start vector.
 
 # Returns
 - `x`: non-negative solution (nModel).
 """
-function tikhonov_nonneg_fista(A, b, lambda; maxit = 200, tol = 1e-6,
+function tikhonov_nonneg_fista(A, b, lambda; maxit = 200, tol = 1e-6, x0 = nothing,
                                rng = Random.MersenneTwister(0))
     n = size(A, 2)
     FT = float(promote_type(eltype(A), eltype(b), typeof(lambda)))
@@ -44,22 +49,24 @@ function tikhonov_nonneg_fista(A, b, lambda; maxit = 200, tol = 1e-6,
     # Power method on H = A'A + λ²I: largest eigenvalue = Lipschitz constant
     # of the gradient, its inverse is the (fixed) step size; the start vector is
     # drawn in Float64, so that every precision starts from the same vector
-    x0 = FT.(randn(rng, n))
-    x0 ./= norm(x0)
+    v0 = FT.(randn(rng, n))
+    v0 ./= norm(v0)
     # Hessian-vector product H v = A'A v + λ² v
     H(v) = AtA_mul!(similar(v), v) .+ lambda^2 .* v
     for _ in 1:20
-        y = H(x0)
-        x0 = y ./ norm(y)
+        y = H(v0)
+        v0 = y ./ norm(y)
     end
-    Ls = max(FT(1e-6), dot(x0, H(x0)))
+    Ls = max(FT(1e-6), dot(v0, H(v0)))
     t = 1 / Ls
-    # FISTA from x = 0 (feasible); all vectors updated in place
-    x = zeros(FT, n)
+    # FISTA from the starting model projected onto x ≥ 0 (feasible); all vectors
+    # updated in place
+    x = x0 === nothing ? zeros(FT, n) : max.(zero(FT), FT.(x0))
     yk = copy(x)
     xn, grad, dx = similar(x), similar(x), similar(x)
     tk = one(FT)
-    for _ in 1:maxit
+    k = 0
+    for outer k in 1:maxit
         # Gradient step at the extrapolated point, projection onto x ≥ 0,
         # then Nesterov momentum update
         AtA_mul!(grad, yk)
@@ -69,9 +76,12 @@ function tikhonov_nonneg_fista(A, b, lambda; maxit = 200, tol = 1e-6,
         yk .= xn .+ ((tk - 1) / tk1) .* (xn .- x)
         dx .= xn .- x
         x, xn = xn, x
-        norm(dx) <= tol * max(1, norm(xn)) && break
+        # Relative step size (x is now the new iterate)
+        norm(dx) <= tol * max(norm(x), eps(FT)) && break
         tk = tk1
     end
+    # As MATLAB (k == maxit), also when the test is met at the last iteration
+    k == maxit && @warn "Tikhonov inversion stopped at the maximum of $maxit iterations without converging; increase MaximumIterations or the damping."
     return x
 end
 
@@ -137,7 +147,7 @@ end
 
 Common Tikhonov step of the Qc and Q inversions: L-curve data, non-negative
 FISTA solution and relative misfit.
-MATLAB: `Murat_tikhonovQc.m` / `Murat_tikhonovQ.m` (without the L-curve
+MATLAB: `Murat_tikhonovQc.m` / `Murat_tikhonovQ.m` of MuRAT 4.1 (without the L-curve
 figure, which `murat_plot` draws from `lcurve`; the economy SVD gives the same
 L-curve as MATLAB's full SVD because the residual outside the range is not
 added). The misfit is computed as in MATLAB: norm of the squared residuals.
@@ -145,8 +155,9 @@ added). The misfit is computed as in MATLAB: norm of the squared residuals.
 # Arguments
 - `G`: forward matrix (nData × nModel), already weighted for Qc.
 - `b`: data vector (nData), weighted like `G`.
-- `dampValue`: damping parameter λ.
-- `x0`: starting model (nModel), used only as reference for the misfit.
+- `dampValue`: damping parameter λ (absolute).
+- `x0`: starting model (nModel): FISTA starts from it (MuRAT 4.1) and it is the
+  reference of the misfit.
 - `maxIt`: maximum FISTA iterations.
 - `rng`: random number generator passed to the FISTA solver.
 
@@ -160,9 +171,32 @@ function tikhonov_solve(G, b, dampValue, x0, maxIt; rng)
     F = svd(G, full = false)
     lcurve = l_curve_tikh_svd(F.U, F.S, b, 100)
     obj0 = norm((b .- G * x0) .^ 2)
-    x = tikhonov_nonneg_fista(G, b, dampValue; maxit = maxIt, tol = 1e-7, rng = rng)
+    x = tikhonov_nonneg_fista(G, b, dampValue; maxit = maxIt, tol = 1e-7, x0 = x0, rng = rng)
     obj = norm((b .- G * x) .^ 2)
     return x, obj / obj0, lcurve
+end
+
+"""
+    murat_print_regularisation(name, normA, dampValue, smoothTikh, smoothValue)
+
+`Murat_printRegularisation`: prints ||A|| and the absolute damping (and Tikhonov
+smoothing) weights that the relative values correspond to. A damping value from an
+input file older than MuRAT 4.1 (absolute) is reproduced by dividing it by the
+printed ||A||.
+MATLAB: `Murat_printRegularisation.m` (MuRAT 4.1).
+
+# Arguments
+- `name`: `"Qc"` or `"Q"`.
+- `normA`: largest singular value of the (weighted) inversion matrix.
+- `dampValue`: relative damping.
+- `smoothTikh`: `true` if first-difference Tikhonov smoothing is used.
+- `smoothValue`: relative smoothing (printed only if `smoothTikh`).
+"""
+function murat_print_regularisation(name, normA, dampValue, smoothTikh, smoothValue)
+    msg = @sprintf("%s inversion: norm(A) = %.4g, damping %.4g (absolute %.4g)",
+                   name, normA, dampValue, dampValue * normA)
+    smoothTikh && (msg *= @sprintf(", smoothing %.4g (absolute %.4g)", smoothValue, smoothValue * normA))
+    println(msg)
 end
 
 """
@@ -228,9 +262,10 @@ the measured inverse Qc. Returns `(Qc, misfit, dampValue, lcurve)`.
 Maps the inverse coda quality factor measured on each trace onto the grid
 cells, using the coda sensitivity kernels (Qc⁻¹ of a trace ≈ kernel-weighted
 average of the cell values). Data are weighted by 1/uncertainty.
-MATLAB: `Murat_inversionQc.m`; only `method == "Tikhonov"` is available
+MATLAB: `Murat_inversionQc.m` of MuRAT 4.1; only `method == "Tikhonov"` is available
 (`"Particle"`, `"Annealing"`, `"Global"` raise an error). MATLAB's lower bound
-min(Qm) applies only to those other methods; FISTA uses x ≥ 0.
+min(Qm) and smoothing covariance (`Murat_smoothing`) apply only to those other
+methods; FISTA uses x ≥ 0 and starts from the regionalized model `m0`.
 
 # Arguments
 - `Ac`: Qc inversion matrix, rows = retained traces, columns = crossed cells,
@@ -241,14 +276,17 @@ min(Qm) applies only to those other methods; FISTA uses x ≥ 0.
 - `RZZ`: uncertainty of each Qm measurement (nData); weights are 1/RZZ.
 - `coordPrior`: coordinates of the inverted cells (nModel × 3), only used for
   the smoothing matrix.
-- `dampValue`: damping λ, or `nothing` for mean(m0)/10.
-- `smoothValue`: smoothing length (km), `nothing` or 0 for no smoothing matrix.
+- `dampValue`: damping relative to ||W Ac|| (largest singular value of the weighted
+  matrix, MuRAT 4.1): the penalty is (dampValue ||W Ac||)² ||m||², so 1 weighs model
+  norm and data misfit equally; `nothing` for 0.1.
+- `smoothValue`: smoothing value (not used by the Tikhonov method; MATLAB uses it as
+  correlation length of `Murat_smoothing` for the other methods).
 - `rng`: random number generator for the FISTA solver.
 
 # Returns
 - `Qc`: inverse Qc per cell (nModel).
 - `misfit`: relative misfit reduction with respect to the starting model.
-- `dampValue`: damping actually used (needed by the synthetic tests).
+- `dampValue`: relative damping actually used (needed by the synthetic tests).
 - `lcurve`: `(rho, eta, reg_param)`.
 """
 function murat_inversion_qc(Ac, Qm, method, iter, RZZ, coordPrior, dampValue, smoothValue; rng)
@@ -257,15 +295,15 @@ function murat_inversion_qc(Ac, Qm, method, iter, RZZ, coordPrior, dampValue, sm
     W = Diagonal(w .^ 2)
     # Starting model (regionalization): kernel-weighted mean of the data per cell
     m0 = vec(sum(Ac .* Qm, dims = 1)) ./ vec(sum(Ac, dims = 1))
-    # Smoothing covariance with model variance (mean(m0)/10)²; computed as in
-    # MATLAB but not used by the Tikhonov solver
-    CovM = (smoothValue !== nothing && smoothValue != 0) ?
-           murat_smoothing(coordPrior, smoothValue, mean(m0 ./ 10)^2) : 0
-    # Default damping: 1/10 of the mean starting inverse Qc
-    dampValue = dampValue === nothing ? mean(m0 ./ 10) : abs(dampValue)
     method == "Tikhonov" ||
         error("Inversion method '$method' is not available yet in the Julia version (use \"Tikhonov\").")
-    x, misfit, lcurve = tikhonov_solve(W * Ac, W * Qm, dampValue, m0, iter; rng = rng)
+    # Default relative damping 0.1; the damping is relative to the largest singular
+    # value of the weighted matrix, so the same value acts alike for Qc and Q
+    G = W * Ac
+    dampValue = dampValue === nothing ? float(eltype(G))(0.1) : abs(dampValue)
+    normA = opnorm(G)
+    murat_print_regularisation("Qc", normA, dampValue, false, smoothValue)
+    x, misfit, lcurve = tikhonov_solve(G, W * Qm, dampValue * normA, m0, iter; rng = rng)
     return x, misfit, dampValue, lcurve
 end
 
@@ -343,7 +381,7 @@ ratios for Q along the rays. Returns `(Q, misfit, dampValue, lcurve)`.
 The data `d0` (from `murat_lsqlin_qmean`, ≈ -t Q⁻¹ per trace) are modelled
 as `A * Qinv`, with A = minus the travel time spent in each cell, so the
 result is the total-attenuation (inverse Q) value per cell.
-MATLAB: `Murat_inversionQ.m`; only `method == "Tikhonov"` is available. In
+MATLAB: `Murat_inversionQ.m` of MuRAT 4.1; only `method == "Tikhonov"` is available. In
 the Tikhonov branch MATLAB does not use `Q0`, `coordPrior` and `smoothValue`
 (they serve the other methods / smoothing), so they are unused here too.
 
@@ -351,19 +389,21 @@ the Tikhonov branch MATLAB does not use `Q0`, `coordPrior` and `smoothValue`
 - `A`: Q matrix, minus the travel time (s) of each ray in each cell; rows =
   traces, columns = crossed cells (nData × nModel).
 - `d0`: coda-normalized data (nData).
-- `rapsp`: direct-to-coda energy ratios (nData), used for the default damping.
+- `rapsp`: direct-to-coda energy ratios (nData), no longer used (MuRAT 4.1 keeps the
+  argument so that existing calls keep working).
 - `method`: inversion method name (`s.inversionMethod`).
 - `Q0`: average coda constant and inverse Q (2 × 2, see `murat_lsqlin_qmean`).
 - `iter`: maximum solver iterations.
 - `coordPrior`: coordinates of the inverted cells (unused by Tikhonov).
-- `dampValue`: damping λ, or `nothing` for 0.1 × mean(rapsp).
+- `dampValue`: damping relative to ||A|| (largest singular value, MuRAT 4.1): the
+  penalty is (dampValue ||A||)² ||m||²; `nothing` for 0.1.
 - `smoothValue`: smoothing length (unused by Tikhonov).
 - `rng`: random number generator for the FISTA solver.
 
 # Returns
 - `Q`: inverse Q per cell (nModel).
 - `misfit`: relative misfit reduction with respect to the starting model.
-- `dampValue`: damping actually used.
+- `dampValue`: relative damping actually used.
 - `lcurve`: `(rho, eta, reg_param)`.
 """
 function murat_inversion_q(A, d0, rapsp, method, Q0, iter, coordPrior, dampValue, smoothValue; rng)
@@ -373,11 +413,13 @@ function murat_inversion_q(A, d0, rapsp, method, Q0, iter, coordPrior, dampValue
     d = d0 ./ vec(sum(A, dims = 2))
     Ab = abs.(A ./ sum(A, dims = 1))
     m0 = [sum(Ab[Ab[:, i] .> 0, i] .* d[Ab[:, i] .> 0]) for i in 1:MQ]
-    # Default damping: 0.1 × mean energy ratio (as MATLAB)
-    dampValue = dampValue === nothing ? oftype(mean(rapsp), 0.1) * mean(rapsp) : abs(dampValue)
     method == "Tikhonov" ||
         error("Inversion method '$method' is not available yet in the Julia version (use \"Tikhonov\").")
-    x, misfit, lcurve = tikhonov_solve(A, d0, dampValue, m0, iter; rng = rng)
+    # Default relative damping 0.1, relative to the largest singular value of A
+    dampValue = dampValue === nothing ? float(eltype(A))(0.1) : abs(dampValue)
+    normA = opnorm(A)
+    murat_print_regularisation("Q", normA, dampValue, false, smoothValue)
+    x, misfit, lcurve = tikhonov_solve(A, d0, dampValue * normA, m0, iter; rng = rng)
     return x, misfit, dampValue, lcurve
 end
 

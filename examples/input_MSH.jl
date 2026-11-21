@@ -75,9 +75,14 @@ MuratInput(
     MaximumIterations      = 2000,
     MaximumStallIterations = 100,
     PlotInversion          = 0,
-    dampingValueQc         = [5000, 1, 1, 0.1],
+    # Damping per frequency, relative to the largest singular value ||A|| of the
+    # (weighted) inversion matrix: the penalty is (damping ||A||)² ||m||², so 1 weighs
+    # model norm and data misfit equally (MuRAT 4.1; values are not interchangeable
+    # with older input files). nothing = 0.1; values below about 0.1 may need more
+    # than MaximumIterations (a warning is printed)
+    dampingValueQc         = nothing,
     smoothingValueQc       = [0, 0, 0, 0],
-    dampingValueQ          = [0.1, 0.1, 0.1, 0.1],
+    dampingValueQ          = nothing,
     smoothingValueQ        = [0, 0, 0, 0],
 
     # Synthetic tests: checkerboard block size and spike [lat, lon, altitude]
