@@ -1,4 +1,4 @@
-# Toba example (translated from Murat_inputToba.m of MuRAT 4.0)
+# Toba example (translated from Murat_inputToba.m of MuRAT 4.1)
 # Same field names as Murat.input.<name> in MATLAB
 # (`end` is called `ending`; MATLAB [] is `nothing`).
 # The data are in this folder (examples/); the results go to the folder from

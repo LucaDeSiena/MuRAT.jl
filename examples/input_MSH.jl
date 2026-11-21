@@ -1,5 +1,6 @@
 # MuRAT input for the Mount St. Helens example, translated from
-# Murat_inputMSH.m. Same field names as Murat.input.<name> in MATLAB
+# Murat_inputMSH.m of MuRAT 4.1 (which writes to the label "MSH_Theo" and uses the
+# "Tikhonov" method). Same field names as Murat.input.<name> in MATLAB
 # (`end` is called `ending`; MATLAB [] is `nothing`).
 # The data are in this folder (examples/); the results go to the folder from
 # which the run is started.

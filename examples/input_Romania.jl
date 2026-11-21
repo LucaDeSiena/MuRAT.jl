@@ -1,4 +1,4 @@
-# Romania example (translated from Murat_inputRomania.m of MuRAT 4.0); needs `using NCDatasets` (LITHO1.0)
+# Romania example (translated from Murat_inputRomania.m of MuRAT 4.1); needs `using NCDatasets` (LITHO1.0)
 # Same field names as Murat.input.<name> in MATLAB
 # (`end` is called `ending`; MATLAB [] is `nothing`).
 # The data are in this folder (examples/); the results go to the folder from

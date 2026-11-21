@@ -1,15 +1,16 @@
 # MuRAT.jl
 
-Julia implementation of **MuRAT 4.0** (Multi-Resolution seismic Attenuation
-Tomography, MATLAB, https://github.com/LucaDeSiena/MuRAT, version of
-2026-10-06): peak-delay, coda attenuation (Qc) and coda-normalization (Q)
+Julia implementation of **MuRAT 4.1** (Multi-Resolution seismic Attenuation
+Tomography, MATLAB, https://github.com/LucaDeSiena/MuRAT, release 4.1.0 of
+2026-11-18): peak-delay, coda attenuation (Qc) and coda-normalization (Q)
 tomography from SAC data.
 
 The code follows the MATLAB functions step by step, uses the same input fields,
 fills the same result structure (`Murat.input`, `Murat.rays`, `Murat.PD`,
 `Murat.Qc`, `Murat.Q`) and writes the same output tables. On the Mount St. Helens
-example it reproduces the MATLAB results (see *Validation*). Every function has a
-docstring that names its MATLAB counterpart (`?murat_qc` in the Julia REPL).
+example it reproduced the results of MATLAB MuRAT 4.0 (see *Validation*). Every
+function has a docstring that names its MATLAB counterpart (`?murat_qc` in the Julia
+REPL).
 
 ## Installation
 
@@ -96,6 +97,17 @@ murat_matfiles(m)            # .mat files (needs `using MAT`)
 murat_plot(m; topo = Topo)   # figures (needs `using CairoMakie`)
 ```
 
+**Damping.** Since MuRAT 4.1 the damping (and the Tikhonov smoothing) values are
+relative to the largest singular value ||A|| of the (weighted) inversion matrix:
+`nothing` gives 0.1, 1 weighs model norm and data misfit equally, and the same value
+acts alike for Qc and Q. Each inversion prints ||A|| and the absolute weights; a
+damping value from an older (4.0) input file is reproduced by dividing it by the
+printed ||A||. With `dampingSweepValues = [0.03, 0.1, 0.3]` (for example) `run_murat`
+runs the data stage once and the inversion and outputs once per value, in the
+folders `<label>_damp_0p03`, ... (`murat_damping_runs`, MATLAB
+`Murat_dampingRuns.m`). FISTA warns when it stops at `MaximumIterations` without
+converging.
+
 A finished run can be reloaded and plotted again without recomputing it:
 
 ```julia
@@ -130,6 +142,15 @@ Fields that exist only in the Julia version (all optional):
 | `plotInterpolation` | `3` | refinement factor of the result and checkerboard maps (1 = flat cells on the grid) |
 | `SaveMatFiles` | `0` | `1` writes the `.mat` files listed in *Outputs* |
 
+Fields of MuRAT 4.1 (as in the MATLAB 4.1 input files):
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `dampingValueQc`, `dampingValueQ` | `nothing` (0.1) | damping per frequency, relative to ‖A‖ (absolute in MuRAT 4.0, not interchangeable) |
+| `smoothingValueQc`, `smoothingValueQ` | `nothing` | `"Tikhonov"`: weight of a first-difference regulariser per frequency, relative to ‖A‖ (`nothing`/0: none; with smoothing and `nothing` damping, damping is 0) |
+| `diffusionConstant` | `"Inverted"` | `"Inverted"`: diffusion constant of the coda-normalization fit estimated from the data; `"Theoretical"`: fixed to D = v_S/(3 B0 Le⁻¹) |
+| `dampingSweepValues` | `nothing` | relative damping values of a damping sweep (one run per value) |
+
 `workers` is read but only as the number of threads wanted (see *Running*).
 
 ### Topography
@@ -161,7 +182,8 @@ Inside the `label` folder:
 - `temp/Murat_checks.jld2`, `temp/Murat_forward.jld2`: the run after the checks
   and after the data stage; `temp/Murat_inverse.jld2`: only the inversion results
   (compressed; `murat_load` on the inverse file adds them to the forward run, so
-  keep the two files together);
+  keep the two files together); in a damping sweep, the first run folder has one
+  `temp/Murat_inverse_damp_<value>.jld2` per run;
 - figures (PNG) in `Rays`, `Tests`, `Results`, `Checkerboard`, `Spike` and
   `Kernels`, with `using CairoMakie`;
 - with `SaveMatFiles = 1` and `using MAT`:
@@ -177,18 +199,21 @@ In Julia the results are in the same places as in the MATLAB structure
 `murat.rays.locationsDeg`, ...). The derived settings that MATLAB adds to
 `Murat.input` (grid, velocity models, file list, headers) are in `murat.grid`.
 
-## Differences from MATLAB MuRAT 4.0
+## Differences from MATLAB MuRAT 4.1
 
 ### Computation
 
-- **Inversion methods**: only `"Tikhonov"` (FISTA with non-negativity) is
-  implemented. `"Particle"`, `"Annealing"` and `"Global"` (MATLAB Global
-  Optimization Toolbox) stop with an error; note that `Murat_inputMSH.m` uses
-  `"Particle"`, the Julia example uses `"Tikhonov"`.
+- **Inversion methods**: only `"Tikhonov"` (FISTA with non-negativity, optional
+  first-difference smoothing) is implemented, the method of the three MuRAT 4.1
+  examples. `"Particle"`, `"Annealing"` and `"Global"` (MATLAB Global Optimization
+  Toolbox) stop with an error.
+- **Lapse-time method `"Peak"`**: the kernels use the mean of the per-frequency lapse
+  times, as MuRAT 4.0. MuRAT 4.1 removed this average, but its `Murat_kernels` then
+  uses the vector of lapse times where a scalar is needed; this change is not ported.
 - **LITHO1.0** velocity models are read with NCDatasets (`using NCDatasets` before
   the run); the profile matches MATLAB `Murat_readLithos1` to single precision.
-- **Kernels**: `kernelType = "differential"` is the MATLAB 4.0 computation; the
-  `"middle"` option has no MATLAB 4.0 counterpart. With `"differential"` only the
+- **Kernels**: `kernelType = "differential"` is the MATLAB 4.0 and 4.1 computation; the
+  `"middle"` option has no MATLAB 4 counterpart. With `"differential"` only the
   two kernels needed are computed (no kernel figure inside the data loop).
 - **Random numbers**: the FISTA solver starts its step-size estimate from random
   numbers (seed 0, `murat_inversion(m; seed = 0)`), which cannot reproduce
@@ -198,6 +223,9 @@ In Julia the results are in the same places as in the MATLAB structure
   MATLAB at some nodes.
 - **Parallel processing**: Julia threads instead of a MATLAB parallel pool
   (`workers`, see *Running*).
+- **Damping sweeps**: the inversion results of each run are saved next to the forward
+  data of the first run folder (`temp/Murat_inverse_damp_<value>.jld2`) instead of a
+  full `Murat_damp_<value>.mat` in each run folder.
 
 ### Files and folders
 
@@ -210,7 +238,7 @@ In Julia the results are in the same places as in the MATLAB structure
   change `m.input` and call `murat_inversion(m)`, `murat_summary(m)`.
 - `DataHeaders` is a tab-separated text file instead of an Excel file.
 - `.mat` files only with `SaveMatFiles = 1`. `matfiles/` also contains the
-  `hitmap` and `Qc_check_in/out` files (not saved by MATLAB 4.0), and
+  `hitmap` and `Qc_check_in/out` files (not saved by MATLAB 4.0 and 4.1), and
   `Murat_summary.mat` replaces the full `Murat.mat` (several GB for large data
   sets). No `.fig` files.
 - No `Results/Parameter` folder (the parameter-separation map is disabled in
@@ -232,11 +260,12 @@ Made with Makie; same content as MATLAB, different layout:
 - **Topography** profile on all vertical sections when `topo` is given.
 - **Hit map**: `hot` colour map saturated at 50 rays (as `Murat_hitmap.m`).
 - **Qc test**: only the measurements within mean ± 1 std, with their 500-point
-  moving mean (MATLAB 4.0 plots all measurements and a Picard plot below).
+  moving mean (MATLAB 4.0 and 4.1 plot all measurements and a Picard plot below).
 - **Peak-delay test**: logarithmic axes labelled in seconds.
 - **Rays**: map view and projections on the west-east and south-north planes;
   no coastline or location panels.
-- **L-curves** are saved for every inversion (PNG and TXT).
+- **L-curves** are saved for every inversion, including the checkerboard and spike
+  tests as in MuRAT 4.1 (PNG and TXT).
 
 ### MATLAB behaviour kept on purpose
 
@@ -256,7 +285,21 @@ correlation, and declustering keeps the pair with the smallest |R|); for
 `"NonLinear"` the uncertainty is unchanged but the weights are now its square
 instead of its inverse square.
 
+Also kept from MATLAB: the Q checkerboard output (column 7 of `modvQ`) keeps the Qc
+checkerboard output in cells not crossed by Q rays (MATLAB copies columns 6-8), and
+the FISTA iteration-limit warning is also given when the stopping test is met exactly
+at the last iteration.
+
 ## Validation
+
+The validation below was done for the port of MuRAT 4.0. The MuRAT 4.1 changes
+(relative damping, FISTA warm start, Tikhonov smoothing, Qc weights, coda constant
+per ray and diffusion constant, declustering of repeated locations, damping sweeps)
+were ported from the MATLAB 4.1.0 code and checked with Julia versions of the MATLAB
+tests (`Tests/TestRelativeDamping.m`, `Tests/TestTikhonovSmoothing.m`) and unit tests
+of the new functions, but not compared with MATLAB 4.1 runs. The data stage of 4.1
+differs from 4.0 only where 4.1 changed it (declustering of repeated locations, the
+`"Linearized"` Qc uncertainty and the coda window for `"Travel"`).
 
 MuRAT.jl was compared with MATLAB MuRAT 4.0 (R2025b) on the three test data sets
 distributed with MuRAT (`sac_MSH`, `sac_Toba`, `sac_Romania`, with the input
@@ -295,9 +338,10 @@ complete Julia run with figures takes about 14 minutes with 6 threads.
 | `Murat_rays`, `Murat_tracing`, `Murat_bending`, `Murat_traveling`, `Murat_velocity`, `Murat_veldicity`, `Murat_cornering`, `Murat_segments` | same names in snake_case (rays.jl) |
 | `Murat_kernels`, `Murat_paasschensFunction`, `Murat_codaMatrix` (`fixKernelLocal`) | `murat_kernels`, `paasschens`, `convolution_catalog`, `murat_coda_matrix_differential` (`fix_kernel!`), `murat_coda_matrix` for `kernelType = "middle"` (kernels.jl) |
 | `Murat_selection`, `Murat_dataWarning`, `Murat_components`, `Murat_retainPeakDelay`, `Murat_retainQc`, `Murat_declustering` | same names in snake_case (selection.jl) |
-| `Murat_inversion`, `Murat_inversionQc`, `Murat_inversionQ`, `Murat_tikhonovQc/Q`, `Murat_tikhonov_nonneg_fista`, `Murat_lsqlinQmean`, `Murat_smoothing`, `Murat_inputTesting`, `l_curve_tikh_svd` | `murat_inversion`, `murat_inversion_qc`, `murat_inversion_q`, `tikhonov_solve`, `tikhonov_nonneg_fista`, `murat_lsqlin_qmean`, `murat_smoothing`, `murat_input_testing`, `l_curve_tikh_svd` (inversion.jl) |
+| `Murat_inversion`, `Murat_inversionQc`, `Murat_inversionQ`, `Murat_tikhonovQc/Q`, `Murat_tikhonov_nonneg_fista`, `Murat_gradientOperator`, `Murat_regulariser`, `Murat_printRegularisation`, `Murat_codaConstant`, `Murat_lsqlinQmean`, `Murat_smoothing`, `Murat_inputTesting`, `l_curve_tikh_svd` | `murat_inversion`, `murat_inversion_qc`, `murat_inversion_q`, `tikhonov_solve`, `tikhonov_nonneg_fista`, `murat_gradient_operator`, `murat_regulariser`, `murat_print_regularisation`, `murat_coda_constant`, `murat_lsqlin_qmean`, `murat_smoothing`, `murat_input_testing`, `l_curve_tikh_svd` (inversion.jl) |
+| `MuRAT.m`, `Murat_dampingRuns` | `run_murat`, `murat_damping_runs` (MuRAT.jl) |
 | `Murat_plot` and `Murat_image*` | `murat_summary`, `murat_paraview` (output.jl), `murat_matfiles` (ext/MuratMATExt.jl), `murat_plot` (ext/MuratMakieExt.jl) |
-| `Murat_fold`, `Murat_unfold`, `Murat_unfoldXYZ`, `Murat_DDcoordinates`, `Murat_checkerboard3D`, `envelope(...,'rms')`, `fillmissing(...,'nearest')`, `interp1(...,'pchip')`, `distance`, `reckon`, `fit(...,'Robust','on')` | `fold_field`, `unfold_mesh`, `unfold_xyz`, `dd_coordinates`, `checkerboard3d`, `rms_envelope`, `fill_nearest!`, `pchip`, `geodistance`, `georeckon`, `robust_line_fit` (utils.jl, geodesy.jl, interpolation.jl) |
+| `Murat_fold`, `Murat_unfold`, `Murat_unfoldXYZ`, `Murat_DDcoordinates`, `Murat_checkerboard3D`, `envelope(...,'rms')`, `fillmissing(...,'nearest')`, `interp1(...,'pchip')`, `distance`, `reckon`, `fit(...,'Robust','on')`, `fminbnd` | `fold_field`, `unfold_mesh`, `unfold_xyz`, `dd_coordinates`, `checkerboard3d`, `rms_envelope`, `fill_nearest!`, `pchip`, `geodistance`, `georeckon`, `robust_line_fit`, `fminbnd_matlab` (utils.jl, geodesy.jl, interpolation.jl) |
 
 ## Credits and license
 
@@ -317,9 +361,9 @@ together with this Julia implementation.
 
 ## How MuRAT.jl was developed
 
-MuRAT.jl was ported from the MATLAB code of MuRAT 4.0 with the help of Claude
-(Anthropic), an AI coding assistant, under the direction of the authors. The
-authors reviewed the code, decided on the changes from MATLAB (documented in
-*Differences from MATLAB MuRAT 4.0*) and validated the results against MATLAB on
-the three MuRAT test data sets (see *Validation*). The authors are responsible
+MuRAT.jl was ported from the MATLAB code of MuRAT 4.0, and updated to MuRAT 4.1,
+with the help of Claude (Anthropic), an AI coding assistant, under the direction of
+the authors. The authors reviewed the code, decided on the changes from MATLAB
+(documented in *Differences from MATLAB MuRAT 4.1*) and validated the results of the
+4.0 port against MATLAB on the three MuRAT test data sets (see *Validation*). The authors are responsible
 for the code.
