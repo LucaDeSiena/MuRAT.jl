@@ -318,7 +318,9 @@ function murat_qc(cf, sp, cStart, cEnd, tCoda, srate, method)
                 misfit .= abs.(dObserved .- view(pred, 1:length(pred)-1) ./ pred[end])
                 E[q] = sum(misfit)
             end
-            Emin, idx = findmin(E)
+            # Smallest misfit ignoring NaN, as MATLAB min: for large trial values the
+            # predictions underflow to 0 (2πf L Qc⁻¹ > ~745) and give 0/0 misfits
+            Emin, idx = findmin(e -> isnan(e) ? oftype(e, Inf) : e, E)
             fitQ = QVALUES_NONLINEAR[idx]
             # Best fit at the lower bound of the search counts as no measurement
             if fitQ != minimum(QVALUES_NONLINEAR)

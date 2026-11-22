@@ -148,6 +148,12 @@ using Random
         @test isapprox(ql[1], Qc, rtol = 0.02)
         # MuRAT 4.1: the "Linearized" uncertainty is the correlation coefficient |R|
         @test 0.99 < uncl[1] <= 1
+        # Late coda at 24 Hz: exp(-2πf L Qc⁻¹) underflows for the largest trial values,
+        # whose NaN misfits are ignored (as MATLAB min)
+        f, cs, t = 24.0, round(Int, 40 * srate), collect(0:1/srate:70)
+        E = t .^ -1.5 .* exp.(-2π * f * Qc .* t)
+        q, _ = MuRAT.murat_qc([f], reshape(E, :, 1), cs, cs + round(Int, 20 * srate) - 1, t[cs], srate, "NonLinear")
+        @test isapprox(q[1], Qc, rtol = 0.02)
     end
 
     @testset "Paasschens function" begin
