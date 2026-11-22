@@ -29,21 +29,24 @@ MATLAB: `Murat_paasschensFunction.m` (the time vector output `t` is not returned
 - `coda`: N × length(B0) coda samples at `t0, t0 + dt, ...`.
 """
 function paasschens(r, v, B0, Le_1, dt, T)
+    # Working precision: the promoted float type of the arguments
+    FT = float(promote_type(typeof(r), typeof(v), eltype(B0), eltype(Le_1), typeof(dt), typeof(T)))
     t0 = r / v
     t = matlab_colon(t0, dt, T + 2dt)
     N = length(t)
-    A0 = exp.(-Le_1 .* v .* t0) ./ (4π * r^2 * v)
+    A0 = exp.(-Le_1 .* v .* t0) ./ (FT(4π) * r^2 * v)
     lR = length(B0)
-    coda = zeros(N, lR)
+    coda = zeros(FT, N, lR)
     # Coda E(r, t) = f1 * f2 * f3 * F, with F(x) = exp(x) sqrt(1 + 2.026/x)
-    # (Paasschens' approximation); one_minus = 1 - t0²/t² clipped at 0
+    # (Paasschens' approximation); one_minus = 1 - t0²/t² clipped at 0.
+    # Rational exponents are converted to the type of the base (exact here)
     for c in 1:lR, n in 1:N
-        one_minus = max(1 - t0^2 / t[n]^2, 0.0)
-        f1 = one_minus^(1 / 8)
-        f2 = (3 * B0[c] * Le_1[c] / (4π * v) / t[n])^(3 / 2)
+        one_minus = max(1 - t0^2 / t[n]^2, zero(FT))
+        f1 = one_minus^(1 // 8)
+        f2 = (3 * B0[c] * Le_1[c] / (FT(4π) * v) / t[n])^(3 // 2)
         f3 = exp(-Le_1[c] * v * t[n])
-        x = v * t[n] * B0[c] * Le_1[c] * one_minus^(3 / 4)
-        F = x > 1e-30 ? exp(x) * sqrt(1 + 2.026 / x) : 0.0
+        x = v * t[n] * B0[c] * Le_1[c] * one_minus^(3 // 4)
+        F = x > 1e-30 ? exp(x) * sqrt(1 + FT(2.026) / x) : zero(x)
         coda[n, c] = f1 * f2 * f3 * F
     end
     # The sample at t0 is singular but integrable: MuRAT stores 2/3 of the next
@@ -94,8 +97,11 @@ end
 z descending), equal to `grid_axes(r)` but without sorting the Nxyz coordinates.
 """
 function kernels_with_axes(T, event, station, modv, v, kT, B0, Le_1, lapseTimeMethod)
+    # Working precision: the promoted float type of the arguments
+    FT = float(promote_type(eltype(T), eltype(event), eltype(station), eltype(modv), typeof(v),
+                            typeof(kT), eltype(B0), eltype(Le_1)))
     # Time step (s) of the Paasschens functions
-    DT = 0.5
+    DT = FT(0.5)
     lR = length(B0)
     # Kernel grid steps (m) = inversion grid steps / kT (DRz < 0: z descending);
     # DR = smallest step in km, used as distance step of the catalogue
@@ -138,9 +144,9 @@ function kernels_with_axes(T, event, station, modv, v, kT, B0, Le_1, lapseTimeMe
     # (one per distance R = DR, 2DR, ..., v T)
     R = matlab_colon(DR, DR, T * v)
     NR = length(R)
-    t0_R = zeros(NR)
-    A_R = zeros(NR, lR)
-    codas = Vector{Matrix{Float64}}(undef, NR)
+    t0_R = zeros(FT, NR)
+    A_R = zeros(FT, NR, lR)
+    codas = Vector{Matrix{FT}}(undef, NR)
     for (ir, r) in enumerate(R)
         t0, A, _, coda = paasschens(r, v, B0, Le_1, DT, T)
         t0_R[ir] = t0
@@ -151,7 +157,7 @@ function kernels_with_axes(T, event, station, modv, v, kT, B0, Le_1, lapseTimeMe
     # ceil((T+DT)/DT) rows and grows the array if a coda is longer; the max
     # reproduces that
     NTmax = max(ceil(Int, (T + DT) / DT), maximum(size.(codas, 1)))
-    codaM = zeros(NTmax, lR, NR)
+    codaM = zeros(FT, NTmax, lR, NR)
     for ir in 1:NR
         codaM[1:size(codas[ir], 1), :, ir] .= codas[ir]
     end
@@ -160,7 +166,7 @@ function kernels_with_axes(T, event, station, modv, v, kT, B0, Le_1, lapseTimeMe
 
     # Kernel on the grid: bilinear interpolation of the catalogue K(r1, r2) at
     # each interior point (exterior points stay 0)
-    K = zeros(Nxyz, lR)
+    K = zeros(FT, Nxyz, lR)
     idx = findall(interior)
     for c in 1:lR
         Kc = @view Kint[:, :, c]
@@ -216,18 +222,18 @@ MATLAB: inlined in `Murat_kernels.m` (`coda_coda + coda_delta`).
 """
 function convolution_catalog(R, t0_R, A_R, codaM, T, DT, v, D0, DR)
     NR, lR = length(R), size(A_R, 2)
-    Kint = zeros(NR, NR, lR)
+    Kint = zeros(promote_type(eltype(A_R), eltype(codaM), typeof(DT)), NR, NR, lR)
     # Lower triangle only, mirrored at the end of each step
     for i1 in 1:NR, i2 in 1:i1
         # Number of samples in the overlap of E(r1, t) and E(r2, T - t)
-        # (MATLAB round: ties away from zero)
-        N_mues = round(Int, (T - t0_R[i1] - t0_R[i2]) / DT, RoundNearestTiesAway)
+        # (MATLAB round: ties away from zero; `Int(round(...))` also works for BigFloat)
+        N_mues = Int(round((T - t0_R[i1] - t0_R[i2]) / DT, RoundNearestTiesAway))
         if R[i1] + R[i2] >= (D0 - 2DR) && R[i1] + R[i2] < (T + DT) * v && N_mues >= 1
             for c in 1:lR
                 # delta1 × coda2 + delta2 × coda1
                 cd = A_R[i1, c] * codaM[N_mues+1, c, i2] + A_R[i2, c] * codaM[N_mues+1, c, i1]
                 # coda1 × coda2: discrete convolution, sample times add up to ≈ T
-                cc = 0.0
+                cc = zero(eltype(codaM))
                 for u in 1:N_mues+1
                     cc += codaM[u, c, i1] * codaM[N_mues+2-u, c, i2]
                 end
@@ -243,9 +249,9 @@ end
 
 Coda sensitivity kernel moved to the inversion grid: the kernel `K` (one frequency)
 is linearly interpolated at the inversion grid nodes `modvQc`; if any value is NaN
-or all are zero, NaN and zeros are replaced by `floatmin()` (as MATLAB); the result
-is normalized to sum 1. Gives one row of
-the Qc inversion matrix (MuRAT list order).
+or all are zero, NaN and zeros are replaced by `floatmin` of the element type
+(`floatmin()` for Float64, as MATLAB); the result is normalized to sum 1. Gives one
+row of the Qc inversion matrix (MuRAT list order).
 Used with `kernelType = "middle"` (MuRAT 3 behaviour: one kernel, at the middle of
 the coda window); the MuRAT 4.0 default is [`murat_coda_matrix_differential`](@ref).
 MATLAB: `Murat_codaMatrix.m` of MuRAT 3 (which received two kernels but only used
@@ -274,8 +280,8 @@ function coda_matrix_row(K::AbstractVector, kaxes, iaxes)
     # As MATLAB interp3: NaN where the inversion node is outside the kernel grid
     mK = kernel_on_grid(K, kaxes, iaxes)
     if any(isnan, mK) || all(==(0), mK)
-        mK[isnan.(mK)] .= floatmin(Float64)
-        mK[mK .== 0] .= floatmin(Float64)
+        mK[isnan.(mK)] .= floatmin(eltype(mK))
+        mK[mK .== 0] .= floatmin(eltype(mK))
     end
     # Back to MuRAT list order, normalized
     a = unfold_field(mK)
@@ -305,9 +311,9 @@ end
     fix_kernel!(mK, K, r, x, y, z) -> mK
 
 Repairs a kernel on the inversion grid, as `fixKernelLocal` in MuRAT 4.0: NaN
-values become `floatmin()`, negative values 0; if no value is then above
-`floatmin()`, the kernel becomes a single 1 at the inversion node nearest to the
-maximum of the original kernel `K` (grid `r`).
+values become `floatmin` of the element type (`floatmin()` for Float64), negative
+values 0; if no value is then above it, the kernel becomes a single 1 at the
+inversion node nearest to the maximum of the original kernel `K` (grid `r`).
 
 # Arguments
 - `mK`: kernel on the inversion grid (ny, nx, nz), modified in place.
@@ -315,15 +321,15 @@ maximum of the original kernel `K` (grid `r`).
 - `x`, `y`, `z`: inversion grid vectors (m; z descending).
 """
 function fix_kernel!(mK, K::AbstractVector, r, x, y, z)
-    tiny = floatmin(Float64)
+    tiny = floatmin(eltype(mK))
     mK[isnan.(mK)] .= tiny
     mK[mK .< 0] .= 0
     if !any(>(tiny), mK)
         # MATLAB max ignores NaN; ties go to the first index (also for min)
-        idx = argmax(map(k -> isnan(k) ? -Inf : k, K))
+        idx = argmax(map(k -> isnan(k) ? oftype(k, -Inf) : k, K))
         nodes = unfold_xyz(x, y, z)
         d = vec(sum((nodes[:, 1:3] .- r[idx:idx, 1:3]) .^ 2, dims = 2))
-        single = zeros(size(nodes, 1))
+        single = zeros(eltype(mK), size(nodes, 1))
         single[argmin(d)] = 1
         mK .= fold_field(x, y, z, single)
     end
