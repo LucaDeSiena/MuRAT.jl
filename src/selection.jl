@@ -232,14 +232,18 @@ function murat_declustering(origin, ending, x, y, z, QcM, uncertainty, locations
     loc, idx = unique_rows_stable(locationsDeg)
     indKeep = falses(length(uncertainty))
     kept = zeros(0, 8)
-    # For each refined cell: events strictly inside it; append 1/uncertainty (column 7)
-    # and recording index (column 8), sort by station latitude then column 7, and keep
-    # the last row per station, i.e. the largest 1/uncertainty
-    for i in 1:lon_step-1, j in 1:lat_step-1, k in 1:z_step-1
-        f = @views findall((loc[:, 1] .> lon_grid[i]) .& (loc[:, 1] .< lon_grid[i+1]) .&
-                           (loc[:, 2] .> lat_grid[j]) .& (loc[:, 2] .< lat_grid[j+1]) .&
-                           (loc[:, 3] .> z_grid[k]) .& (loc[:, 3] .< z_grid[k+1]))
-        isempty(f) && continue
+    # Refined cell (i, j, k) of each event: grid[i] < v < grid[i+1] on each axis, 0 if
+    # none (on a cell boundary or outside the grid). The grids are monotonic, so there
+    # is at most one cell per event
+    cell(g, v) = something(findfirst(i -> v > g[i] && v < g[i+1], 1:length(g)-1), 0)
+    cells = [(cell(lon_grid, loc[r, 1]), cell(lat_grid, loc[r, 2]), cell(z_grid, loc[r, 3]))
+             for r in axes(loc, 1)]
+    # For each non-empty refined cell, in the order i, j, k (k fastest): events strictly
+    # inside it; append 1/uncertainty (column 7) and recording index (column 8), sort by
+    # station latitude then column 7, and keep the last row per station, i.e. the
+    # largest 1/uncertainty
+    for c in sort!(unique(filter(c -> all(>(0), c), cells)))
+        f = findall(==(c), cells)
         orig = idx[f]
         ev = hcat(loc[f, :], QcM == "Linear" ? uncertainty[orig] : 1 ./ uncertainty[orig], orig)
         d, _ = sortrows_matlab(ev, [4, 7])
