@@ -380,7 +380,7 @@ west-east (lon-depth) and south-north (lat-depth) planes, with events and
 stations on the map and the topography profiles of the sections when `topo` is
 given.
 MATLAB: `Murat_imageRays.m` (rays converted from meters to lon/lat with
-`reckon` on WGS84 and azimuth `atan(x/y)`, kept for compatibility). The
+`reckon` on WGS84 and azimuth `atan2(x, y)`, as MuRAT 4.1). The
 coastline and location panels of MATLAB are not drawn.
 
 # Arguments
@@ -400,10 +400,11 @@ function rays_figure(m::Murat, mask, title; topo = nothing)
     for (j, i) in enumerate(idx)
         o = (j - 1) * np
         # raysPlot[:, :, i] columns: point index, x, y (m from the origin),
-        # altitude (m), time; atan(x/y) is NaN at the origin -> azimuth 0
+        # altitude (m), time; azimuth atan2(x, y) as MuRAT 4.1 (4.0 used atan(x/y),
+        # which put points with y < 0 in the wrong quadrant)
         for n in 1:np-1
             xn, yn = rp[n, 2, i], rp[n, 3, i]
-            az = rad2deg(atan(xn / yn))
+            az = rad2deg(atan(xn, yn))
             lat[o+n], lon[o+n] = georeckon(s.origin[1], s.origin[2], sqrt(xn^2 + yn^2), isnan(az) ? 0.0 : az)
             dd[o+n] = -rp[n, 4, i] / 1000             # depth (km)
         end
