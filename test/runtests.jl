@@ -144,8 +144,10 @@ using Random
         ce = cs + round(Int, 10 * srate) - 1
         q, unc = MuRAT.murat_qc([f], sp, cs, ce, t[cs], srate, "NonLinear")
         @test isapprox(q[1], Qc, rtol = 0.02)
-        ql, _ = MuRAT.murat_qc([f], sp, cs, ce, t[cs], srate, "Linearized")
+        ql, uncl = MuRAT.murat_qc([f], sp, cs, ce, t[cs], srate, "Linearized")
         @test isapprox(ql[1], Qc, rtol = 0.02)
+        # MuRAT 4.1: the "Linearized" uncertainty is the correlation coefficient |R|
+        @test 0.99 < uncl[1] <= 1
     end
 
     @testset "Paasschens function" begin
@@ -197,6 +199,11 @@ using Random
             end
             _, _, flag = MuRAT.test_data([f], "o", "a", "t1")     # t1 undefined: S missing
             @test flag == 2
+            # Undefined event depth is detected before the km -> m conversion (MuRAT 4.1)
+            hd(evdp) = MuRAT.SacHeader(0.01, 0, 1, 0, 1, ntuple(_ -> -12345.0, 10), 46.2, -122.2, 1500,
+                                       46.1, -122.3, evdp, 2.1, 5, "STA", "HHZ")
+            @test_throws "missing event location" MuRAT.murat_location([46.0, -122.5, 0.0], hd(-12345.0))
+            @test MuRAT.murat_location([46.0, -122.5, 0.0], hd(5.0))[1][3] == 5000
         end
     end
 
@@ -299,16 +306,137 @@ using Random
         @test reg[1] ≈ F.S[1] && reg[end] ≈ F.S[end] && all(diff(reg) .< 0)
         @test all(diff(rho) .<= 1e-12) && all(diff(eta) .>= -1e-12)
 
-        # Coda normalization from exact data log(E l²)/(2πf) = c - t Q⁻¹
-        cf, c, Qi = 6.0, 0.3, 0.005
+        # MATLAB fminbnd (its documentation example: minimum of cos on [3, 4] at π)
+        @test MuRAT.fminbnd_matlab(cos, 3, 4) ≈ π atol = 1e-4
+        @test MuRAT.fminbnd_matlab(x -> (x - 2)^2 + 1, 0, 5) ≈ 2 atol = 1e-4
+
+        # Coda constant per ray: the formula with a plain trapezoidal mean on 51 points
+        cf, Qi, v, tl, Dt = 6.0, 0.005, 3.5, 1.0, 0.8
         l = collect(10.0:5:55)
-        t0 = l ./ 3.5
+        t0 = l ./ v
+        Qc, tC = fill(0.004, 10), fill(15.0, 10)
+        c = MuRAT.murat_coda_constant(cf, l, Qc, tC, tC .+ 10, Dt, v, tl)
+        ts = range(15, 25, length = 51)
+        wt = [0.5; ones(49); 0.5]
+        Fm = [sum(wt .* ts .^ -1.5 .* exp.(-r^2 ./ (4Dt .* ts) .- 2π * cf * 0.004 .* ts)) / 50 for r in l]
+        @test c ≈ (1.5log(4π * Dt) .- log.(Fm) .- log(4π * v * tl)) ./ (2π * cf) rtol = 1e-12
+        @test all(isnan, MuRAT.murat_coda_constant(cf, l, Qc, tC, tC .+ 10, 0.0, v, tl))   # D = 0
+        # Coda normalization from exact data log(E l²)/(2πf) = c(D) - t Q⁻¹:
+        # D fixed ("Theoretical") and estimated ("Inverted")
         E = exp.(2π * cf .* (c .- t0 .* Qi)) ./ l .^ 2
-        tC = fill(15.0, 10)
-        d0, Q0, mD = MuRAT.murat_lsqlin_qmean(cf, l, t0, E, fill(0.004, 10), tC, tC .+ 10)
-        @test Q0[1, 1] ≈ c && Q0[2, 1] ≈ Qi
-        @test all(abs.(Q0[:, 2]) .< 1e-20) && d0 ≈ -t0 .* Qi
-        @test 1e-3 <= mD <= 1e3
+        d0, Q0, mD, cR = MuRAT.murat_lsqlin_qmean(cf, l, t0, E, Qc, tC, tC .+ 10, v, tl, Dt)
+        @test mD == Dt && cR ≈ c && d0 ≈ -t0 .* Qi
+        @test Q0[1, 1] ≈ mean(c) && Q0[2, 1] ≈ Qi && Q0[1, 2] == 0 && abs(Q0[2, 2]) < 1e-20
+        d0, Q0, mD, cR = MuRAT.murat_lsqlin_qmean(cf, l, t0, E, Qc, tC, tC .+ 10, v, tl)
+        @test mD ≈ Dt rtol = 1e-3
+        @test Q0[2, 1] ≈ Qi rtol = 1e-3
+
+        # Relative damping, warm start and iteration-limit warning (MATLAB
+        # Tests/TestRelativeDamping.m): random non-negative ray lengths through 40 cells
+        function problem(seed)
+            r = Random.MersenneTwister(seed)
+            A = rand(r, 120, 40) .* (rand(r, 120, 40) .< 0.3)
+            return A, 0.004 .+ 0.002 .* rand(r, 40)
+        end
+        quiet(f) = redirect_stdout(f, devnull)          # inversions print ||A|| and damping
+        A, mt = problem(1)
+        @test_logs (:warn, r"maximum of 2 iterations") MuRAT.tikhonov_nonneg_fista(A, A * mt, 1e-6; maxit = 2, tol = 1e-12)
+        # From the exact solution of a consistent undamped problem FISTA stops at once
+        A, mt = problem(2)
+        x = @test_logs MuRAT.tikhonov_nonneg_fista(A, A * mt, 0.0; maxit = 5, tol = 1e-7, x0 = mt)
+        @test x ≈ mt rtol = 1e-6
+        # Q: scaling A and the data does not change the model
+        A, mt = problem(3)
+        d0, Q0 = -A * mt, [0 0; mean(mt) 0]
+        invq(A, d, damp) = quiet(() -> MuRAT.murat_inversion_q(A, d, nothing, "Tikhonov", Q0, 5000, nothing, damp,
+                                                               nothing; rng = Random.MersenneTwister(1)))[1]
+        for c in (1e-3, 1e3)
+            @test invq(-c .* A, c .* d0, 0.1) ≈ invq(-A, d0, 0.1) rtol = 1e-4
+        end
+        # Qc: larger data weights scale the weighted matrix and data alike
+        A, mt = problem(4)
+        Qm = A * mt ./ vec(sum(A, dims = 2))
+        invqc(RZZ) = quiet(() -> MuRAT.murat_inversion_qc(A, Qm, "Tikhonov", 5000, RZZ, nothing, 0.1, nothing;
+                                                           rng = Random.MersenneTwister(1)))[1]
+        @test invqc(ones(120) ./ 30) ≈ invqc(ones(120)) rtol = 1e-4
+        # More damping: smaller model norm, larger misfit
+        A, mt = problem(5)
+        d0 = -A * mt .* (1 .+ 0.05 .* randn(Random.MersenneTwister(6), 120))
+        Q0 = [0 0; mean(mt) 0]
+        sols = [invq(-A, d0, dv) for dv in (0.03, 0.1, 0.3, 1)]
+        @test all(diff(norm.(sols)) .< 0)
+        @test all(diff([norm(-A * q - d0) for q in sols]) .> 0)
+        # Default relative damping 0.1, returned as used
+        @test quiet(() -> MuRAT.murat_inversion_q(-A, d0, nothing, "Tikhonov", Q0, 5000, nothing, nothing, nothing;
+                                                  rng = Random.MersenneTwister(1)))[3] == 0.1
+        # First-difference smoothing (MATLAB Tests/TestTikhonovSmoothing.m)
+        function grid3(nx, ny, nz)
+            # nodes in MATLAB ndgrid(z, y, x) order: z fastest
+            return [[x, y, z] for z in -(0:nz-1) .* 2000.0, y in (0:ny-1) .* 8000.0, x in (0:nx-1) .* 9000.0] |>
+                   vec |> v -> permutedims(reduce(hcat, v))
+        end
+        c = grid3(4, 3, 5)[randperm(Random.MersenneTwister(7), 60), :]
+        D = MuRAT.murat_gradient_operator(c)
+        nPairs = 3 * 3 * 5 + 4 * 2 * 5 + 4 * 3 * 4
+        @test size(D) == (nPairs, 60) && D isa MuRAT.SparseMatrixCSC
+        @test all(iszero, sum(D, dims = 2)) && all(==(2), sum(abs.(D), dims = 2)) && iszero(D * ones(60))
+        @test all(r -> count(abs.(c[findall(!iszero, D[r, :])[1], :] .- c[findall(!iszero, D[r, :])[2], :]) .> 0) == 1,
+                  1:nPairs)
+        D3 = MuRAT.murat_gradient_operator(grid3(3, 3, 3))
+        for sv in (nothing, 0)
+            @test MuRAT.murat_regulariser(27, 0.7, sv, D3) == (I, 0.7)
+        end
+        @test MuRAT.murat_regulariser(27, 0.7, 0.2, nothing) == (I, 0.7)
+        D = MuRAT.murat_gradient_operator(grid3(3, 4, 2))
+        L, lam = MuRAT.murat_regulariser(24, 0.3, 2, D)
+        x = randn(Random.MersenneTwister(8), 24)
+        @test lam == 1
+        @test norm(L * x)^2 ≈ 0.09 * norm(x)^2 + 4 * norm(D * x)^2 rtol = 1e-12
+        # Rays as random straight segments through a 12 × 12 grid
+        function smooth_problem(seed)
+            r = Random.MersenneTwister(seed)
+            mt = vec([0.004 + 0.002 * sin(i / 3) * cos(j / 4) for i in 1:12, j in 1:12])
+            A = zeros(300, 144)
+            for k in 1:300
+                p, q = 12 .* rand(r, 2), 12 .* rand(r, 2)
+                for t in range(0, 1, length = 200)
+                    xy = p .+ t .* (q .- p)
+                    A[k, min(12, floor(Int, xy[1]) + 1) + 12 * min(11, floor(Int, xy[2]))] += norm(q .- p) / 200
+                end
+            end
+            return A, mt
+        end
+        D = MuRAT.murat_gradient_operator(grid3(12, 12, 1))
+        # (iteration-limit warnings of these comparisons are not shown)
+        silent(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+        tik(A, d, damp, x0, it; kw...) =
+            silent(() -> MuRAT.tikhonov_solve(A, d, damp, x0, it; rng = Random.MersenneTwister(1), kw...)[1])
+        A, mt = smooth_problem(1)
+        m6 = tik(A, A * mt, 0.05, mt, 500)
+        @test tik(A, A * mt, 0.05, mt, 500; smoothValue = 0, D = D) == m6
+        A, mt = smooth_problem(2)
+        d = A * mt .* (1 .+ 0.1 .* randn(Random.MersenneTwister(3), 300))
+        err(m) = norm(m - mt) / norm(mt)
+        lams = 10 .^ (-3:0.5:1)
+        @test minimum(l -> err(tik(A, d, 0, mt, 2000; smoothValue = l, D = D)), lams) <
+              minimum(l -> err(tik(A, d, l, mt, 2000)), lams)
+        # A uniform model is in the null space of D: smoothing keeps the best mean
+        A, mt = smooth_problem(4)
+        d = A * mt
+        a1 = A * ones(144)
+        cBest = (a1' * d) / (a1' * a1)
+        mWeak = tik(A, d, 0, mt, 2000; smoothValue = 1, D = D)
+        mStrong = tik(A, d, 0, mt, 2000; smoothValue = 30, D = D)
+        @test std(mStrong) / mean(mStrong) < std(mWeak) / mean(mWeak)
+        @test mean(mStrong) ≈ cBest rtol = 1e-2
+        @test mean(tik(A, d, 30, mt, 2000)) < 0.5 * cBest
+        # Smoothing alone: default damping 0 (otherwise 0.1)
+        A, mt = smooth_problem(5)
+        dq(sv) = silent(() -> quiet(() -> MuRAT.murat_inversion_q(-A, -A * mt, nothing, "Tikhonov", [0 0; mean(mt) 0],
+                                                                  200, nothing, nothing, sv, D;
+                                                                  rng = Random.MersenneTwister(1))))[3]
+        @test dq(0.5) == 0 && dq(nothing) == 0.1
+
     end
 
     @testset "data selection" begin
@@ -333,6 +461,13 @@ using Random
         Qm = [fill(0.01, 5); fill(0.012, 5); 0.5; -0.01; 0.011]
         RZZ = [fill(10.0, 11); 10; 1000]
         @test MuRAT.murat_retain_qc(0.006, Qm, RZZ, "Linearized") == [trues(10); 0; 0; 0]
+
+        # Declustering keeps, per station and cell, the smallest uncertainty; a repeated
+        # location (rows 1 and 2) uses the first recording's uncertainty and index
+        # (MuRAT 4.1; 4.0 indexed the uncertainties by the reduced list: [0, 1, 1, 0])
+        loc = [0.5 0.5 5000 0.2 0.2 0; 0.5 0.5 5000 0.2 0.2 0; 0.5 0.5 5000 0.3 0.3 0; 0.6 0.6 5000 0.2 0.2 0]
+        @test MuRAT.murat_declustering([0, 0, 0], [1, 1, -10000], [0, 1], [0, 1], [0, -10000], "NonLinear",
+                                       [0.5, 0.1, 0.2, 0.3], loc, 1) == [0, 0, 1, 1]
 
         # Peak delay: robust line in log-log, the outlier and invalid data are not kept
         n = 20
@@ -444,15 +579,19 @@ using Random
                   A, b, 0.3, ones(6); big = false)
             Ac, Qm, RZZ = A ./ sum(A, dims = 2), 0.004 .+ 0.001 .* rand(rng, 30), 1 .+ rand(rng, 30)
             coord = hcat(46 .+ 0.01 .* (1:6), -122 .+ 0.02 .* (1:6), -1000.0 .* [1, 1, 2, 2, 3, 3])
-            check((Ac, Qm, RZZ, coord) -> MuRAT.murat_inversion_qc(Ac, Qm, "Tikhonov", 3000, RZZ, coord, nothing, 5.0;
-                                                                   rng = Random.MersenneTwister(2))[1:3],
+            check((Ac, Qm, RZZ, coord) -> redirect_stdout(devnull) do
+                      MuRAT.murat_inversion_qc(Ac, Qm, "Tikhonov", 3000, RZZ, coord, nothing, 5.0;
+                                               rng = Random.MersenneTwister(2))[1:3]
+                  end,
                   Ac, Qm, RZZ, coord; big = false)
             check(MuRAT.murat_smoothing, coord, 5.0, 0.3; rtol = 1e-4)
             l = collect(10.0:5:55)
             t0 = l ./ 3.5
             E = exp.(2π * 6 .* (0.3 .- t0 .* 0.005)) ./ l .^ 2 .* (1 .+ 0.05 .* sin.(1:10))
-            check((l, t0, E, Qc, tC) -> MuRAT.murat_lsqlin_qmean(6, l, t0, E, Qc, tC, tC .+ 10)[1:2],
-                  l, t0, E, fill(0.004, 10), fill(15.0, 10); big = false)
+            check((l, Qc, tC, D, v, tl) -> MuRAT.murat_coda_constant(6, l, Qc, tC, tC .+ 10, D, v, tl),
+                  l, fill(0.004, 10), fill(15.0, 10), 0.8, 3.5, 1.0)
+            check((l, t0, E, Qc, tC, v, tl, D) -> MuRAT.murat_lsqlin_qmean(6, l, t0, E, Qc, tC, tC .+ 10, v, tl, D)[1:2],
+                  l, t0, E, fill(0.004, 10), fill(15.0, 10), 3.5, 1.0, 0.8)
         end
     end
 
@@ -463,7 +602,10 @@ using Random
             input = include(joinpath(pkgdir(MuRAT), "examples", "input_MSH.jl"))
             # The example data have no origin and S times (expected warnings)
             warnings = ((:warn, "Missing origin times."), (:warn, "Missing S-wave times."))
-            m = @test_logs warnings... redirect_stdout(() -> run_murat(input; plots = false), devnull)
+            # FISTA reaches MaximumIterations (2000) in the 12 Qc inversions (data,
+            # checkerboard, spike at 4 frequencies) with the MuRAT 4.1 weights
+            fista = fill((:warn, r"maximum of 2000 iterations"), 12)
+            m = @test_logs warnings... fista... redirect_stdout(() -> run_murat(input; plots = false), devnull)
             sumk(M) = [sum(M[:, k]) for k in 1:4]
             col(M, c, f) = [f(M[:, c, k]) for k in 1:4]
             # Largest elementwise relative difference from the reference values
@@ -472,48 +614,82 @@ using Random
             # Data stage
             @test length(m.grid.listSac) == 448
             @test sumk(m.PD.retainPeakDelay) == [416, 402, 410, 420]
-            @test sumk(m.Qc.retainQc) == [146, 247, 222, 227]
-            @test sumk(m.Q.retainQ) == [148, 204, 241, 238]
+            @test sumk(m.Qc.retainQc) == [145, 247, 228, 234]
+            @test sumk(m.Q.retainQ) == [143, 202, 242, 238]
             @test sumk(m.PD.raysPeakDelay) == [169, 168, 167, 165]
-            @test sumk(m.Qc.raysQc) == [505, 562, 573, 584]
-            @test sumk(m.Q.raysQ) == [137, 158, 164, 165]
+            @test sumk(m.Qc.raysQc) == [506, 562, 578, 587]
+            @test sumk(m.Q.raysQ) == [139, 159, 165, 166]
             @test size(m.Qc.modvQc) == size(m.Q.modvQ) == (720, 9, 4)
             @test size(m.PD.modvPeakDelay) == (720, 5, 4)
             @test relerr([sum(m.Qc.inverseQc[m.Qc.retainQc[:, k], k]) for k in 1:4],
-                         [1.35352, 1.06737, 0.32036, 0.19344]) < 1e-6
+                         [1.35968, 1.06533, 0.32509, 0.20108]) < 1e-6
             @test sum(m.rays.totalLengthRay) ≈ 7.3918258021e6 rtol = 1e-6
             @test sum(m.PD.inversionMatrixPeakDelay) ≈ 7391.8258021 rtol = 1e-6
             @test relerr(m.PD.fitrobust, [0.3208804066 0.5927370014 0.6183381918 0.6384875599;
                                           0.3269452372 0.09979159832 0.06098681161 0.03825904072]) < 1e-6
 
             # Inversions
-            @test relerr(col(m.Qc.modvQc, 4, sum), [2.677583268, 1.748514188, 1.745916960, 1.291642222]) < 1e-4
-            @test relerr(col(m.Qc.modvQc, 4, norm), [0.2514407855, 0.2494096454, 0.3785284330, 0.2621394849]) < 1e-4
-            @test relerr(col(m.Q.modvQ, 4, sum), [0.01037743536, 0.02635964357, 0.4987664928, 0.5382923946]) < 1e-4
-            @test relerr(col(m.Q.modvQ, 4, norm), [0.01037743536, 0.02599702638, 0.1645019951, 0.1336993624]) < 1e-4
+            @test relerr(col(m.Qc.modvQc, 4, sum), [1.305655834, 0.5233177057, 0.4931604237, 0.4463048146]) < 1e-4
+            @test relerr(col(m.Qc.modvQc, 4, norm), [0.100165496, 0.04618515195, 0.02325580855, 0.01937129298]) < 1e-4
+            @test relerr(col(m.Q.modvQ, 4, sum), [5.008465463, 2.431912258, 0.9971703153, 0.8214902127]) < 1e-4
+            @test relerr(col(m.Q.modvQ, 4, norm), [0.864842335, 0.3677722604, 0.1294747856, 0.098545832]) < 1e-4
             @test relerr(col(m.PD.modvPeakDelay, 4, sum), [1.650676756, 0.08008874139, -0.6808983896, -13.55687695]) < 1e-4
             @test relerr(col(m.PD.modvPeakDelay, 4, norm), [0.8606954211, 0.6005918641, 0.5232081821, 2.332801464]) < 1e-4
-            @test relerr(m.Qc.residualRedQc, [0.0001422458289, 0.001075740542, 0.03318964198, 0.2158518322]) < 1e-4
-            @test relerr(m.Q.residualRedQ, [6.909576230, 1.734234618, 1.041636820, 0.9508465469]) < 1e-4
+            @test relerr(m.Qc.residualRedQc, [0.4662751311, 0.3071620966, 0.5724284881, 0.6768441778]) < 1e-4
+            @test relerr(m.Q.residualRedQ, [0.5540450585, 0.6952404816, 0.7356146794, 0.6985241536]) < 1e-4
+            # Coda normalization: theoretical diffusion constant (diffusionConstant =
+            # "Theoretical"), average Q⁻¹ for every frequency (MuRAT 4.1)
+            @test m.Q.estimatedDiffusion ≈ 2.5 ./ 3 ./ [0.12, 0.12, 0.1, 0.1] ./ [0.8, 0.6, 0.4, 0.2]
+            @test size(m.Q.averageQ) == (2, 2, 4)
+            @test relerr(m.Q.averageQ[2, 1, :], [0.03140665329, 0.01152422581, 0.004207288082, 0.003642508707]) < 1e-6
+            @test relerr(m.Q.codaConstants[2, :], [0.6355132749, 0.3124475733, 0.1538193118, 0.1096415143]) < 1e-6
             # Checkerboard outputs at 12 Hz depend on the FISTA step size, i.e. on the
             # randn stream, which differs between Julia 1.10 and 1.11+ (up to 6e-4)
-            @test relerr(col(m.Qc.modvQc, 7, sum), [2.313285798, 1.896230136, 1.484798578, 0.6022232491]) < 2e-3
-            @test relerr(col(m.Qc.modvQc, 7, norm), [0.1684334552, 0.1102552849, 0.07376478557, 0.02937333197]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, sum), [2.152031900, 1.851671261, 1.423997335, 0.5735752557]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, norm), [0.1700927561, 0.1162407814, 0.07443179288, 0.02966453109]) < 2e-3
+            @test relerr(col(m.Qc.modvQc, 7, sum), [2.454344136, 1.396742116, 1.15520827, 0.636626406]) < 2e-3
+            @test relerr(col(m.Qc.modvQc, 7, norm), [0.1651061696, 0.09115471964, 0.04968935036, 0.02639776702]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, sum), [2.603757723, 1.534150159, 1.14228689, 0.6046779148]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, norm), [0.1882682577, 0.1042406336, 0.05410811635, 0.02702075337]) < 2e-3
 
             # Output files; the saved inverse run loads back
             @test isfile(joinpath("MSH", "TXT", "Qc_3_Hz.txt"))
+            # L-curves of the synthetic tests are kept apart (MuRAT 4.1)
+            @test isfile(joinpath("MSH", "Tests", "LCurve", "L-curve_Q_Checkerboard_3_Hz.txt"))
+            @test length(m.Qc.lcurves) == 24 && haskey(m.Qc.lcurves, "Qc_Spike_18_Hz")
             @test isfile(joinpath("MSH", "Results", "MuRAT_3_Hz.vts"))
             @test isfile(joinpath("MSH", "temp", "Murat_inverse.jld2"))
             @test murat_load(joinpath("MSH", "temp", "Murat_inverse.jld2")).Qc.modvQc == m.Qc.modvQc
 
-            # A new run keeps the earlier output folders (MSH_old, MSH_old_2, ...)
-            for old in ("MSH_old", "MSH_old_2")
+            # Damping sweep (MuRAT 4.1): the run with the default damping 0.1 gives the
+            # same models; damping 1 shrinks the Q model; m is not modified
+            mq = copy(m.Q.modvQ)
+            silent(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+            sw = deepcopy(input)
+            sw.dampingSweepValues = m.input.dampingSweepValues = [0.1, 1]
+            ml, runs = silent(() -> redirect_stdout(() -> murat_damping_runs(m, "sweep"; plots = false), devnull))
+            m.input.dampingSweepValues = nothing
+            @test [r.label for r in runs] == ["sweep_damp_0p1", "sweep_damp_1"]
+            @test ml.input.label == "sweep_damp_1" && ml.Q.dampingValueQ == ml.Qc.dampingValueQc == fill(1.0, 4)
+            @test m.input.label == "MSH" && m.Q.modvQ == mq
+            m01 = murat_load(runs[1].cacheFile)
+            @test m01.Qc.modvQc == m.Qc.modvQc && m01.Q.modvQ == m.Q.modvQ
+            @test norm(ml.Q.modvQ[:, 4, :]) < norm(m.Q.modvQ[:, 4, :])
+            @test isfile(joinpath("sweep_damp_1", "TXT", "Q_3_Hz.txt"))
+            @test isfile(joinpath("sweep_damp_1", "Tests", "DataHeaders.txt"))
+            # Before the data stage: existing run folders are archived, label = first run
+            sw.label = "sweep"
+            redirect_stdout(() -> murat_damping_runs(sw), devnull)
+            @test sw.label == "sweep_damp_0p1" && isdir("sweep_damp_1_old") && !isdir("sweep_damp_1")
+            sw.dampingSweepValues = [0.1, 0.1]
+            @test_throws ErrorException murat_damping_runs(sw)
+            sw.dampingSweepValues = [-0.1]
+            @test_throws ErrorException murat_damping_runs(sw)
+
+            # A new run keeps the earlier output folders (MSH_old1, MSH_old2, ...)
+            for old in ("MSH_old1", "MSH_old2")
                 @test_logs (:info, "Folder \"MSH\" found: moved to \"$old\"") warnings... murat_checks(input)
             end
-            @test isfile(joinpath("MSH_old", "temp", "Murat_inverse.jld2"))
-            @test isdir("MSH_old_2") && isdir("MSH")
+            @test isfile(joinpath("MSH_old1", "temp", "Murat_inverse.jld2"))
+            @test isdir("MSH_old2") && isdir("MSH")
 
             # Ray matrices are stored sparse
             @test m.PD.inversionMatrixPeakDelay isa MuRAT.SparseMatrixCSC

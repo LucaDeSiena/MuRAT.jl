@@ -1,5 +1,6 @@
 # MuRAT input for the Mount St. Helens example, translated from
-# Murat_inputMSH.m. Same field names as Murat.input.<name> in MATLAB
+# Murat_inputMSH.m of MuRAT 4.1 (which writes to the label "MSH_Theo" and uses the
+# "Tikhonov" method). Same field names as Murat.input.<name> in MATLAB
 # (`end` is called `ending`; MATLAB [] is `nothing`).
 # The data are in this folder (examples/); the results go to the folder from
 # which the run is started.
@@ -48,6 +49,9 @@ MuratInput(
     # Kernels: albedo and inverse extinction length per frequency
     albedo                 = [0.8, 0.6, 0.4, 0.2],
     iExtinctionLength      = [0.12, 0.12, 0.1, 0.1],
+    # Diffusion constant of the coda-normalization fit: "Inverted" (estimated) or
+    # "Theoretical" (D = vS / (3 B0 Le⁻¹), from albedo and inverse extinction length)
+    diffusionConstant      = "Theoretical",
     kernelTreshold         = 2,
     # "differential" (MuRAT 4.0, default) or "middle" (MuRAT 3)
     kernelType             = "differential",
@@ -75,10 +79,22 @@ MuratInput(
     MaximumIterations      = 2000,
     MaximumStallIterations = 100,
     PlotInversion          = 0,
-    dampingValueQc         = [5000, 1, 1, 0.1],
+    # Damping per frequency, relative to the largest singular value ||A|| of the
+    # (weighted) inversion matrix: the penalty is (damping ||A||)² ||m||², so 1 weighs
+    # model norm and data misfit equally (MuRAT 4.1; values are not interchangeable
+    # with older input files). nothing = 0.1; values below about 0.1 may need more
+    # than MaximumIterations (a warning is printed). Smoothing per frequency: weight of
+    # a first-difference regulariser on the grid, also relative to ||A||;
+    # nothing or 0 = no smoothing (with smoothing and nothing damping, damping is 0)
+    dampingValueQc         = nothing,
     smoothingValueQc       = [0, 0, 0, 0],
-    dampingValueQ          = [0.1, 0.1, 0.1, 0.1],
+    dampingValueQ          = nothing,
     smoothingValueQ        = [0, 0, 0, 0],
+    # Damping sweep: one run per relative damping value (for Qc and Q at all
+    # frequencies), results in <label>_damp_<value>; nothing = a single run with the
+    # damping values above. To compare several values, use e.g.
+    # dampingSweepValues   = [0.03, 0.1, 0.3],
+    dampingSweepValues     = nothing,
 
     # Synthetic tests: checkerboard block size and spike [lat, lon, altitude]
     sizeCheck              = 2,

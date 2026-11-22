@@ -28,6 +28,9 @@ Fields without a default are mandatory keywords.
   start (s after origin) for `"Constant"`, travel-time multiplier for `"Travel"`;
   `codaWindow`: coda window length (s); `mintravel`, `maxtravel`: accepted travel
   times (s); `albedo`, `iExtinctionLength` (1/km): one value per frequency;
+  `diffusionConstant`: `"Inverted"` (default) estimates the diffusion constant of the
+  coda-normalization fit from the data, `"Theoretical"` fixes it to
+  D = v_S/(3 B0 Le⁻¹) (MuRAT 4.1);
   `kernelTreshold`: factor dividing the grid for the kernel computation;
   `kernelType`: `"differential"` (default, MuRAT 4.0: kernel at the coda start minus
   kernel at the coda end) or `"middle"` (MuRAT 3: kernel at the middle of the coda
@@ -40,7 +43,16 @@ Fields without a default are mandatory keywords.
   `averageVelocityP`, `averageVelocityS`: average velocities (km/s).
 - `inversionMethod` (`"Tikhonov"`, ...), `MaximumIterations`, `MaximumStallIterations`,
   `PlotInversion`; `dampingValueQc`, `smoothingValueQc`, `dampingValueQ`,
-  `smoothingValueQ`: one value per frequency, `nothing` = automatic.
+  `smoothingValueQ`: one value per frequency (MuRAT 4.1). Both are relative to the
+  largest singular value ||A|| of the (weighted) inversion matrix: the damping adds
+  (damping ||A||)² ||m||² to the misfit (1 weighs model norm and misfit equally;
+  `nothing` = 0.1), the smoothing (smoothing ||A||)² ||D m||², D = first differences
+  between adjacent grid nodes (`nothing` or 0 = no smoothing; with smoothing and
+  `nothing` damping the damping is 0). Damping values of MuRAT 4.0 input files were
+  absolute and are not interchangeable.
+  `dampingSweepValues`: relative damping values for a damping sweep (one run per
+  value, for Qc and Q at all frequencies, in the folders `<label>_damp_<value>`; see
+  [`murat_damping_runs`](@ref)); `nothing` (default) for a single run.
 - `sizeCheck`: checkerboard block size in nodes (2 or 4); `spikeLocationOrigin`,
   `spikeLocationEnd` (`[lat, lon, altitude in m]`), `spikeValue`: spike test.
 - `Plot*`: 1 to create the corresponding figures, 0 to skip them.
@@ -84,6 +96,8 @@ Base.@kwdef mutable struct MuratInput
     maxtravel::Float64
     albedo::Vector{Float64}
     iExtinctionLength::Vector{Float64}
+    # "Inverted" or "Theoretical" (MuRAT 4.1)
+    diffusionConstant::String = "Inverted"
     kernelTreshold::Float64
     # "differential" (MuRAT 4.0): K(tCoda) - K(tCoda + codaWindow);
     # "middle" (MuRAT 3): K(tCoda + codaWindow/2)
@@ -111,6 +125,8 @@ Base.@kwdef mutable struct MuratInput
     smoothingValueQc::Union{Nothing,Vector{Float64}} = nothing
     dampingValueQ::Union{Nothing,Vector{Float64}} = nothing
     smoothingValueQ::Union{Nothing,Vector{Float64}} = nothing
+    # Damping sweep (MuRAT 4.1): one run per value, nothing = single run
+    dampingSweepValues::Union{Nothing,Vector{Float64}} = nothing
     # Synthetic tests
     sizeCheck::Int = 2
     spikeLocationOrigin::Union{Nothing,Vector{Float64}} = nothing

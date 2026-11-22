@@ -60,7 +60,8 @@ end
 `[x y z]` of event and station.
 The metric coordinates are used for ray tracing and kernels; the degrees for
 plots and declustering.
-MATLAB: `Murat_location.m`.
+MATLAB: `Murat_location.m` of MuRAT 4.1 (the file name, which MATLAB adds to the error
+message, is added by `murat_data` to its warning).
 
 # Arguments
 - `origin`: grid origin `[lat, lon, altitude (m)]` (degrees, degrees, m).
@@ -72,11 +73,12 @@ MATLAB: `Murat_location.m`.
   event z is minus its depth).
 """
 function murat_location(origin, hdr::SacHeader)
-    # Event depth from km to m; SAC_UNDEF (-12345) marks a missing header field
-    even = (hdr.evla, hdr.evlo, hdr.evdp * 1000)
+    # SAC_UNDEF (-12345) marks a missing header field; the event depth is checked before
+    # its conversion from km to m (MuRAT 4.1; 4.0 missed an undefined depth)
     stati = (hdr.stla, hdr.stlo, hdr.stel)
-    (any(==(SAC_UNDEF), even) || any(==(SAC_UNDEF), stati)) &&
-        error("Waveform has missing event or station location fields!")
+    any(==(SAC_UNDEF), (hdr.evla, hdr.evlo, hdr.evdp)) && error("Waveform has missing event location field!")
+    any(==(SAC_UNDEF), stati) && error("Waveform has missing station location field!")
+    even = (hdr.evla, hdr.evlo, hdr.evdp * 1000)
     locDeg = [even..., stati...]
     xe, ye = local_xy(origin[1], origin[2], even[1], even[2])
     xs, ys = local_xy(origin[1], origin[2], stati[1], stati[2])
@@ -257,9 +259,9 @@ and `cor`).
 
 # Returns
 - `Qc`: inverse coda Q per frequency (0 where the fit fails).
-- `unc`: uncertainty per frequency: `1/|R|` (R = correlation coefficient of the
-  linear fit) for `"Linearized"`, a misfit-based value for `"NonLinear"`; 0 where
-  `Qc` is 0.
+- `unc`: uncertainty per frequency: `|R|` (R = correlation coefficient of the
+  linear fit; MuRAT 4.0 stored `1/|R|`) for `"Linearized"`, a misfit-based value for
+  `"NonLinear"`; 0 where `Qc` is 0.
 """
 function murat_qc(cf, sp, cStart, cEnd, tCoda, srate, method)
     lcf = length(cf)
@@ -287,7 +289,11 @@ function murat_qc(cf, sp, cStart, cEnd, tCoda, srate, method)
             R = cor(lt, y)
             if p[1] < 0
                 Qc[i] = -p[1]
-                unc[i] = 1 / abs(R)
+                # MuRAT 4.1 stores the correlation coefficient itself (4.0: 1/|R|).
+                # MATLAB quirk kept: Murat_retainQc (RZZ < 1/fT), Murat_dataWarning and
+                # Murat_declustering (keeps the largest 1/RZZ) were not changed with it,
+                # so they now test |R| as if it were 1/|R| (see murat_retain_qc)
+                unc[i] = abs(R)
             end
         elseif method == "NonLinear"
             # Average the envelope over consecutive 1-s blocks (srate samples each)

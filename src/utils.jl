@@ -252,6 +252,85 @@ function dd_coordinates(origin, ending, nLat, nLong, nzc)
     return out
 end
 
+"""
+    fminbnd_matlab(f, ax, bx; tolx = 1e-4, maxfun = 500, maxiter = 500) -> x
+
+Minimum of the scalar function `f` on `[ax, bx]` by golden-section search and
+parabolic interpolation (Brent's method), with the steps and stopping rule of
+MATLAB `fminbnd` (default options: `TolX = 1e-4`, 500 function evaluations and
+iterations), so that the same point is returned.
+Used by `murat_lsqlin_qmean` to refine the diffusion constant.
+MATLAB: built-in `fminbnd` (in `Murat_lsqlinQmean.m` of MuRAT 4.1).
+"""
+function fminbnd_matlab(f, ax, bx; tolx = 1e-4, maxfun = 500, maxiter = 500)
+    T = float(promote_type(typeof(ax), typeof(bx)))
+    a, b = T(ax), T(bx)
+    seps = sqrt(eps(T))
+    c = (3 - sqrt(T(5))) / 2
+    v = a + c * (b - a)
+    w = xf = v
+    d = e = zero(T)
+    fx = f(xf)
+    fv = fw = fx
+    num, iter = 1, 0
+    xm = (a + b) / 2
+    tol1 = seps * abs(xf) + tolx / 3
+    tol2 = 2tol1
+    while abs(xf - xm) > tol2 - (b - a) / 2
+        gs = true
+        # Parabolic fit through xf, w, v if possible
+        if abs(e) > tol1
+            gs = false
+            r = (xf - w) * (fx - fv)
+            q = (xf - v) * (fx - fw)
+            p = (xf - v) * q - (xf - w) * r
+            q = 2 * (q - r)
+            q > 0 && (p = -p)
+            q = abs(q)
+            r, e = e, d
+            if abs(p) < abs(q * r / 2) && p > q * (a - xf) && p < q * (b - xf)
+                # Parabolic step, not too close to the interval ends
+                d = p / q
+                x = xf + d
+                if (x - a) < tol2 || (b - x) < tol2
+                    d = tol1 * (sign(xm - xf) + (xm - xf == 0))
+                end
+            else
+                gs = true
+            end
+        end
+        if gs
+            # Golden-section step into the larger part
+            e = xf >= xm ? a - xf : b - xf
+            d = c * e
+        end
+        # Not closer to xf than tol1
+        x = xf + (sign(d) + (d == 0)) * max(abs(d), tol1)
+        fu = f(x)
+        num += 1
+        iter += 1
+        if fu <= fx
+            x >= xf ? (a = xf) : (b = xf)
+            v, fv = w, fw
+            w, fw = xf, fx
+            xf, fx = x, fu
+        else
+            x < xf ? (a = x) : (b = x)
+            if fu <= fw || w == xf
+                v, fv = w, fw
+                w, fw = x, fu
+            elseif fu <= fv || v == xf || v == w
+                v, fv = x, fu
+            end
+        end
+        xm = (a + b) / 2
+        tol1 = seps * abs(xf) + tolx / 3
+        tol2 = 2tol1
+        (num >= maxfun || iter >= maxiter) && break
+    end
+    return xf
+end
+
 # --- MATLAB-style sorting and uniqueness ------------------------------------
 
 """
@@ -273,10 +352,11 @@ function sortrows_matlab(A::AbstractMatrix, cols::AbstractVector{<:Integer})
 end
 
 """
-    unique_rows_stable(A) -> Matrix
+    unique_rows_stable(A) -> (Matrix, Vector{Int})
 
-Unique rows of `A` in order of first appearance (MATLAB `'rows','stable'`).
-MATLAB: `unique(A, 'rows', 'stable')`, in `Murat_declustering.m`.
+Unique rows of `A` in order of first appearance (MATLAB `'rows','stable'`), and the
+index in `A` of each of them (first occurrence).
+MATLAB: `[C, ia] = unique(A, 'rows', 'stable')`, in `Murat_declustering.m`.
 """
 function unique_rows_stable(A::AbstractMatrix)
     seen = Set{Vector{Float64}}()
@@ -288,7 +368,7 @@ function unique_rows_stable(A::AbstractMatrix)
             push!(keep, i)
         end
     end
-    return A[keep, :]
+    return A[keep, :], keep
 end
 
 """

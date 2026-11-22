@@ -1,4 +1,4 @@
-# Romania example (translated from Murat_inputRomania.m of MuRAT 4.0); needs `using NCDatasets` (LITHO1.0)
+# Romania example (translated from Murat_inputRomania.m of MuRAT 4.1); needs `using NCDatasets` (LITHO1.0)
 # Same field names as Murat.input.<name> in MATLAB
 # (`end` is called `ending`; MATLAB [] is `nothing`).
 # The data are in this folder (examples/); the results go to the folder from
@@ -48,6 +48,9 @@ MuratInput(
     # Kernels: albedo and inverse extinction length per frequency
     albedo                 = [0.5, 0.5, 0.5, 0.5],
     iExtinctionLength      = [0.02, 0.02, 0.02, 0.02],
+    # Diffusion constant of the coda-normalization fit: "Inverted" (estimated) or
+    # "Theoretical" (D = vS / (3 B0 Le⁻¹), from albedo and inverse extinction length)
+    diffusionConstant      = "Inverted",
     kernelTreshold         = 2,
     # "differential" (MuRAT 4.0, default) or "middle" (MuRAT 3)
     kernelType             = "differential",
@@ -75,10 +78,22 @@ MuratInput(
     MaximumIterations      = 2000,
     MaximumStallIterations = 100,
     PlotInversion          = 0,
-    dampingValueQc         = [0.1, 0.1, 0.1, 0.1],
+    # Damping per frequency, relative to the largest singular value ||A|| of the
+    # (weighted) inversion matrix: the penalty is (damping ||A||)² ||m||², so 1 weighs
+    # model norm and data misfit equally (MuRAT 4.1; values are not interchangeable
+    # with older input files). nothing = 0.1; values below about 0.1 may need more
+    # than MaximumIterations (a warning is printed). Smoothing per frequency: weight of
+    # a first-difference regulariser on the grid, also relative to ||A||;
+    # nothing or 0 = no smoothing (with smoothing and nothing damping, damping is 0)
+    dampingValueQc         = nothing,
     smoothingValueQc       = nothing,
-    dampingValueQ          = [0.01, 0.01, 0.01, 0.01],
+    dampingValueQ          = nothing,
     smoothingValueQ        = nothing,
+    # Damping sweep: one run per relative damping value (for Qc and Q at all
+    # frequencies), results in <label>_damp_<value>; nothing = a single run with the
+    # damping values above. To compare several values, use e.g.
+    # dampingSweepValues   = [0.03, 0.1, 0.3],
+    dampingSweepValues     = nothing,
 
     # Synthetic tests: checkerboard block size and spike [lat, lon, altitude]
     sizeCheck              = 2,

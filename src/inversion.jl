@@ -1,37 +1,46 @@
 # Tomographic inversions (Murat_inversion, Murat_inversionQc,
 # Murat_inversionQ, Murat_tikhonovQc, Murat_tikhonovQ,
-# Murat_tikhonov_nonneg_fista, Murat_lsqlinQmean, Murat_smoothing,
+# Murat_tikhonov_nonneg_fista, Murat_gradientOperator, Murat_regulariser,
+# Murat_printRegularisation, Murat_lsqlinQmean, Murat_smoothing,
 # Murat_inputTesting, l_curve_tikh_svd).
 #
-# Only the "Tikhonov" inversion method is translated: damped least squares
-# with non-negativity, solved by FISTA. Entry point: `murat_inversion(m)`.
+# Only the "Tikhonov" inversion method is translated: damped (and optionally
+# smoothed) least squares with non-negativity, solved by FISTA. Entry point:
+# `murat_inversion(m)`.
 
 """
-    tikhonov_nonneg_fista(A, b, lambda; maxit = 200, tol = 1e-6, rng) -> x
+    tikhonov_nonneg_fista(A, b, lambda; L = I, maxit = 200, tol = 1e-6, x0 = nothing, rng) -> x
 
-`Murat_tikhonov_nonneg_fista`: minimizes ||A x - b||² + λ²||x||² with
+`Murat_tikhonov_nonneg_fista`: minimizes ||A x - b||² + λ²||L x||² with
 x ≥ 0 by FISTA. The step comes from a power-method estimate of the
 Lipschitz constant started from a random vector.
 This is the solver behind every Tikhonov inversion in MuRAT (Qc, Q and the
-synthetic tests). MATLAB: `Murat_tikhonov_nonneg_fista.m` with the identity
-regularizer (L = I), which is the only one MuRAT uses; MATLAB passes function
-handles for A, A', L, L', here `A` is a matrix (dense or sparse). When nData ≥ nModel,
-A'A is formed once (cheaper products, results change only by rounding).
+synthetic tests). MATLAB: `Murat_tikhonov_nonneg_fista.m` of MuRAT 4.1; MATLAB passes
+function handles for A, A', L, L', here `A` and `L` are matrices (dense or sparse; `L`
+from `murat_regulariser`, the identity `I` without smoothing). When nData ≥ nModel,
+A'A is formed once (cheaper products, results change only by rounding); L'L is formed
+once.
 The random start uses `rng`, so results cannot be bit-identical to MATLAB
 (only the step size depends on it).
+As in MuRAT 4.1, the iteration starts from `x0` projected onto x ≥ 0 (MuRAT 4.0
+started from zero), stops on the relative step size and warns when it reaches
+`maxit`. MATLAB quirk kept: the warning is also given when the stopping test is met
+exactly at iteration `maxit`.
 
 # Arguments
 - `A`: forward matrix (nData × nModel).
 - `b`: data vector (nData).
-- `lambda`: damping parameter λ (the penalty is λ²||x||²).
+- `lambda`: regularization weight λ (the penalty is λ²||L x||²).
+- `L`: regularization operator (`I` or a matrix with nModel columns).
 - `maxit`: maximum number of FISTA iterations.
-- `tol`: stop when ||x_new - x|| ≤ tol · max(1, ||x||).
+- `tol`: stop when ||x_new - x|| ≤ tol · max(||x_new||, eps).
+- `x0`: starting model (nModel), `nothing` for zeros.
 - `rng`: random number generator for the power-method start vector.
 
 # Returns
 - `x`: non-negative solution (nModel).
 """
-function tikhonov_nonneg_fista(A, b, lambda; maxit = 200, tol = 1e-6,
+function tikhonov_nonneg_fista(A, b, lambda; L = I, maxit = 200, tol = 1e-6, x0 = nothing,
                                rng = Random.MersenneTwister(0))
     n = size(A, 2)
     FT = float(promote_type(eltype(A), eltype(b), typeof(lambda)))
@@ -41,38 +50,148 @@ function tikhonov_nonneg_fista(A, b, lambda; maxit = 200, tol = 1e-6,
     AtA = size(A, 1) >= n ? A' * A : nothing
     Av = zeros(FT, size(A, 1))
     AtA_mul!(y, v) = AtA === nothing ? mul!(y, A', mul!(Av, A, v)) : mul!(y, AtA, v)
-    # Power method on H = A'A + λ²I: largest eigenvalue = Lipschitz constant
+    # L'L v (v itself for L = I)
+    LtL = L isa UniformScaling ? nothing : L' * L
+    Lv = zeros(FT, n)
+    LtL_mul(v) = LtL === nothing ? v : mul!(Lv, LtL, v)
+    # Power method on H = A'A + λ²L'L: largest eigenvalue = Lipschitz constant
     # of the gradient, its inverse is the (fixed) step size; the start vector is
     # drawn in Float64, so that every precision starts from the same vector
-    x0 = FT.(randn(rng, n))
-    x0 ./= norm(x0)
-    # Hessian-vector product H v = A'A v + λ² v
-    H(v) = AtA_mul!(similar(v), v) .+ lambda^2 .* v
+    v0 = FT.(randn(rng, n))
+    v0 ./= norm(v0)
+    # Hessian-vector product H v = A'A v + λ² L'L v
+    H(v) = AtA_mul!(similar(v), v) .+ lambda^2 .* LtL_mul(v)
     for _ in 1:20
-        y = H(x0)
-        x0 = y ./ norm(y)
+        y = H(v0)
+        v0 = y ./ norm(y)
     end
-    Ls = max(FT(1e-6), dot(x0, H(x0)))
+    Ls = max(FT(1e-6), dot(v0, H(v0)))
     t = 1 / Ls
-    # FISTA from x = 0 (feasible); all vectors updated in place
-    x = zeros(FT, n)
+    # FISTA from the starting model projected onto x ≥ 0 (feasible); all vectors
+    # updated in place
+    x = x0 === nothing ? zeros(FT, n) : max.(zero(FT), FT.(x0))
     yk = copy(x)
     xn, grad, dx = similar(x), similar(x), similar(x)
     tk = one(FT)
-    for _ in 1:maxit
+    k = 0
+    for outer k in 1:maxit
         # Gradient step at the extrapolated point, projection onto x ≥ 0,
         # then Nesterov momentum update
         AtA_mul!(grad, yk)
-        grad .= grad .+ lambda^2 .* yk .- Ab
+        grad .= grad .+ lambda^2 .* LtL_mul(yk) .- Ab
         xn .= max.(zero(FT), yk .- t .* grad)
         tk1 = (1 + sqrt(1 + 4tk^2)) / 2
         yk .= xn .+ ((tk - 1) / tk1) .* (xn .- x)
         dx .= xn .- x
         x, xn = xn, x
-        norm(dx) <= tol * max(1, norm(xn)) && break
+        # Relative step size (x is now the new iterate)
+        norm(dx) <= tol * max(norm(x), eps(FT)) && break
         tk = tk1
     end
+    # As MATLAB (k == maxit), also when the test is met at the last iteration
+    k == maxit && @warn "Tikhonov inversion stopped at the maximum of $maxit iterations without converging; increase MaximumIterations or the damping."
     return x
+end
+
+"""
+    murat_gradient_operator(coords) -> D
+
+`Murat_gradientOperator`: first-difference (gradient) operator of a regular 3D grid.
+Each row of `D` is the difference between two nodes adjacent along x, y or z, so
+`D * m = 0` for a uniform model and ||D m|| measures the model roughness. Used as
+smoothing regulariser of the Tikhonov inversions of Qc and Q (MuRAT 4.1).
+MATLAB: `Murat_gradientOperator.m` (coordinates grouped with
+`uniquetol(c, 1e-6 max(1, max|c|), 'DataScale', 1)`; rows ordered by axis, then by
+the first node of the pair).
+
+# Arguments
+- `coords`: N × 3 node coordinates of a regular grid, in any order (e.g. `m.grid.modv[:, 1:3]`).
+
+# Returns
+- `D`: sparse M × N matrix of -1/+1 (`Int`, so that it follows the element type of
+  the model), one row per adjacent node pair.
+"""
+function murat_gradient_operator(coords)
+    N = size(coords, 1)
+    sub = zeros(Int, N, 3)
+    dims = zeros(Int, 3)
+    # Index of each node along each axis: sorted coordinates grouped within tol
+    for j in 1:3
+        c = coords[:, j]
+        tol = 1e-6 * max(1, maximum(abs, c))
+        k, ref = 0, zero(eltype(c))
+        for i in sortperm(c)
+            if k == 0 || c[i] - ref > tol
+                k += 1
+                ref = c[i]
+            end
+            sub[i, j] = k
+        end
+        dims[j] = k
+    end
+    node = zeros(Int, dims...)
+    for i in 1:N
+        node[sub[i, 1], sub[i, 2], sub[i, 3]] = i
+    end
+    # One row per pair (a, b) of nodes adjacent along axis j: -1 at a, +1 at b
+    I, J, V = Int[], Int[], Int[]
+    nRows = 0
+    for j in 1:3
+        for a in 1:N
+            nb = (sub[a, 1], sub[a, 2], sub[a, 3]) .+ ntuple(==(j), 3)
+            all(nb .<= Tuple(dims)) || continue
+            b = node[nb...]
+            b > 0 || continue
+            nRows += 1
+            append!(I, (nRows, nRows))
+            append!(J, (a, b))
+            append!(V, (-1, 1))
+        end
+    end
+    return sparse(I, J, V, nRows, N)
+end
+
+"""
+    restrict_operator(D, nodes) -> Dk
+
+Columns of the first-difference operator `D` for the selected `nodes` (Bool mask or
+indices), keeping only the rows (adjacent pairs) with both nodes in the selection;
+`nothing` if `D === nothing`.
+MATLAB: local function `restrictOperator` in `Murat_inversion.m` (MuRAT 4.1).
+"""
+function restrict_operator(D, nodes)
+    D === nothing && return nothing
+    Dk = D[:, nodes]
+    return Dk[vec(sum(abs.(Dk), dims = 2)) .== 2, :]
+end
+
+"""
+    murat_regulariser(n, dampValue, smoothValue, D) -> (L, lambda)
+
+`Murat_regulariser`: regularization operator of the FISTA solver, which adds
+λ²||L m||² to the misfit. Without smoothing (`smoothValue` `nothing` or 0, or `D`
+`nothing` or without rows) `L = I` and λ = `dampValue` (zero-order Tikhonov, as
+MuRAT 4.0). With smoothing `L = [dampValue I; smoothValue D]` and λ = 1, i.e. the
+penalty is dampValue² ||m||² + smoothValue² ||D m||².
+MATLAB: `Murat_regulariser.m` (MuRAT 4.1), which returns function handles for L and
+L'; here `L` is a sparse matrix.
+
+# Arguments
+- `n`: number of model parameters.
+- `dampValue`: damping weight (absolute).
+- `smoothValue`: weight of the first-difference term (absolute).
+- `D`: first-difference operator (rows × n) or `nothing`.
+
+# Returns
+- `L`: `I` or sparse (n + rows) × n matrix.
+- `lambda`: weight passed to the solver.
+"""
+function murat_regulariser(n, dampValue, smoothValue, D)
+    (smoothValue === nothing || smoothValue == 0 || D === nothing || isempty(D)) &&
+        return I, dampValue
+    size(D, 2) == n || error("murat_regulariser: D has $(size(D, 2)) columns, expected $n.")
+    dv, sv = abs(dampValue), abs(smoothValue)
+    return vcat(sparse(dv * I, n, n), sv .* D), one(dv)
 end
 
 """
@@ -133,11 +252,14 @@ function l_curve_tikh_svd(U, s, d, npoints; outside_range = false)
 end
 
 """
-    tikhonov_solve(G, b, dampValue, x0, maxIt; rng) -> (x, misfit, lcurve)
+    tikhonov_solve(G, b, dampValue, x0, maxIt; rng, smoothValue = nothing, D = nothing)
+        -> (x, misfit, lcurve)
 
 Common Tikhonov step of the Qc and Q inversions: L-curve data, non-negative
-FISTA solution and relative misfit.
-MATLAB: `Murat_tikhonovQc.m` / `Murat_tikhonovQ.m` (without the L-curve
+FISTA solution and relative misfit. Minimizes ||G m - b||² + dampValue² ||m||² +
+smoothValue² ||D m||² with m ≥ 0 (only the damping term without `smoothValue` and `D`
+or with `smoothValue = 0`).
+MATLAB: `Murat_tikhonovQc.m` / `Murat_tikhonovQ.m` of MuRAT 4.1 (without the L-curve
 figure, which `murat_plot` draws from `lcurve`; the economy SVD gives the same
 L-curve as MATLAB's full SVD because the residual outside the range is not
 added). The misfit is computed as in MATLAB: norm of the squared residuals.
@@ -145,10 +267,13 @@ added). The misfit is computed as in MATLAB: norm of the squared residuals.
 # Arguments
 - `G`: forward matrix (nData × nModel), already weighted for Qc.
 - `b`: data vector (nData), weighted like `G`.
-- `dampValue`: damping parameter λ.
-- `x0`: starting model (nModel), used only as reference for the misfit.
+- `dampValue`: damping parameter λ (absolute).
+- `x0`: starting model (nModel): FISTA starts from it (MuRAT 4.1) and it is the
+  reference of the misfit.
 - `maxIt`: maximum FISTA iterations.
 - `rng`: random number generator passed to the FISTA solver.
+- `smoothValue`: weight of the first-difference regulariser (absolute), or `nothing`.
+- `D`: first-difference operator for the columns of `G` (`murat_gradient_operator`).
 
 # Returns
 - `x`: non-negative solution (nModel).
@@ -156,32 +281,55 @@ added). The misfit is computed as in MATLAB: norm of the squared residuals.
   solution fits better than the starting model).
 - `lcurve`: `(rho, eta, reg_param)` from `l_curve_tikh_svd` (100 points).
 """
-function tikhonov_solve(G, b, dampValue, x0, maxIt; rng)
+function tikhonov_solve(G, b, dampValue, x0, maxIt; rng, smoothValue = nothing, D = nothing)
     F = svd(G, full = false)
     lcurve = l_curve_tikh_svd(F.U, F.S, b, 100)
     obj0 = norm((b .- G * x0) .^ 2)
-    x = tikhonov_nonneg_fista(G, b, dampValue; maxit = maxIt, tol = 1e-7, rng = rng)
+    L, lambda = murat_regulariser(size(G, 2), dampValue, smoothValue, D)
+    x = tikhonov_nonneg_fista(G, b, lambda; L = L, maxit = maxIt, tol = 1e-7, x0 = x0, rng = rng)
     obj = norm((b .- G * x) .^ 2)
     return x, obj / obj0, lcurve
+end
+
+"""
+    murat_print_regularisation(name, normA, dampValue, smoothTikh, smoothValue)
+
+`Murat_printRegularisation`: prints ||A|| and the absolute damping (and Tikhonov
+smoothing) weights that the relative values correspond to. A damping value from an
+input file older than MuRAT 4.1 (absolute) is reproduced by dividing it by the
+printed ||A||.
+MATLAB: `Murat_printRegularisation.m` (MuRAT 4.1).
+
+# Arguments
+- `name`: `"Qc"` or `"Q"`.
+- `normA`: largest singular value of the (weighted) inversion matrix.
+- `dampValue`: relative damping.
+- `smoothTikh`: `true` if first-difference Tikhonov smoothing is used.
+- `smoothValue`: relative smoothing (printed only if `smoothTikh`).
+"""
+function murat_print_regularisation(name, normA, dampValue, smoothTikh, smoothValue)
+    msg = @sprintf("%s inversion: norm(A) = %.4g, damping %.4g (absolute %.4g)",
+                   name, normA, dampValue, dampValue * normA)
+    smoothTikh && (msg *= @sprintf(", smoothing %.4g (absolute %.4g)", smoothValue, smoothValue * normA))
+    println(msg)
 end
 
 """
     murat_smoothing(coordPrior, smoothValue, sigmaM) -> C
 
 `Murat_smoothing`: Gaussian smoothing (covariance) matrix between grid
-nodes (`coordPrior`: lat, lon in degrees, z in m).
-MATLAB: `Murat_smoothing.m`. The distance between nodes is the great-circle
+nodes (`coordPrior`: lon, lat in degrees, z in m).
+MATLAB: `Murat_smoothing.m` of MuRAT 4.1 (4.0 read column 1 as latitude and column 2
+as longitude, while the callers pass lon, lat). The distance between nodes is the great-circle
 (haversine) horizontal distance combined with the vertical difference.
 Deliberate difference: when `smoothValue === nothing`, MATLAB indexes
 `nearestVals(idx(1))`, which can fail or pick the wrong node; here the first
 node at the nearest different depth is used.
-Note: in the Tikhonov method the matrix is computed by `murat_inversion_qc`
-but not used by the solver (as in MATLAB, where the smoothing term is
-commented out in `Murat_tikhonovQc.m`).
+Not used by the Tikhonov method (MATLAB uses it for the other inversion methods).
 
 # Arguments
-- `coordPrior`: N × 3 node coordinates; columns 1-2 in degrees (read as lat,
-  lon as documented in MATLAB), column 3 in m.
+- `coordPrior`: N × 3 node coordinates; column 1 longitude, column 2 latitude
+  (degrees), column 3 in m (`modvQc[:, 1:3]`).
 - `smoothValue`: correlation length in km, or `nothing` for 3 × the depth step
   of the grid.
 - `sigmaM`: model variance (scales the whole matrix).
@@ -194,8 +342,8 @@ function murat_smoothing(coordPrior, smoothValue, sigmaM)
     # Mean Earth radius (km)
     FT = float(eltype(coordPrior))
     Rk = FT(6371)
-    lat = deg2rad.(coordPrior[:, 1])
-    lon = deg2rad.(coordPrior[:, 2])
+    lon = deg2rad.(coordPrior[:, 1])
+    lat = deg2rad.(coordPrior[:, 2])
     z = coordPrior[:, 3] ./ 1000
     # Pairwise horizontal distances (km) by the haversine formula
     dlat = lat .- lat'
@@ -220,17 +368,20 @@ function murat_smoothing(coordPrior, smoothValue, sigmaM)
 end
 
 """
-    murat_inversion_qc(Ac, Qm, method, iter, RZZ, coordPrior, dampValue, smoothValue; rng)
+    murat_inversion_qc(Ac, Qm, method, iter, RZZ, coordPrior, dampValue, smoothValue, D = nothing; rng)
         -> (Qc, misfit, dampValue, lcurve)
 
 `Murat_inversionQc` (Tikhonov): weighted, damped, non-negative inversion of
 the measured inverse Qc. Returns `(Qc, misfit, dampValue, lcurve)`.
 Maps the inverse coda quality factor measured on each trace onto the grid
 cells, using the coda sensitivity kernels (Qc⁻¹ of a trace ≈ kernel-weighted
-average of the cell values). Data are weighted by 1/uncertainty.
-MATLAB: `Murat_inversionQc.m`; only `method == "Tikhonov"` is available
+average of the cell values). Data and matrix rows are weighted by `RZZ²` (MuRAT 4.1;
+4.0 used `(1/RZZ)²`, the same weights for `"Linearized"`, whose `RZZ` changed from
+`1/|R|` to `|R|`, but the inverse ones for `"NonLinear"`, kept as MATLAB).
+MATLAB: `Murat_inversionQc.m` of MuRAT 4.1; only `method == "Tikhonov"` is available
 (`"Particle"`, `"Annealing"`, `"Global"` raise an error). MATLAB's lower bound
-min(Qm) applies only to those other methods; FISTA uses x ≥ 0.
+min(Qm) and smoothing covariance (`Murat_smoothing`) apply only to those other
+methods; FISTA uses x ≥ 0 and starts from the regionalized model `m0`.
 
 # Arguments
 - `Ac`: Qc inversion matrix, rows = retained traces, columns = crossed cells,
@@ -238,48 +389,130 @@ min(Qm) applies only to those other methods; FISTA uses x ≥ 0.
 - `Qm`: measured inverse Qc per trace (nData).
 - `method`: inversion method name (`s.inversionMethod`).
 - `iter`: maximum solver iterations.
-- `RZZ`: uncertainty of each Qm measurement (nData); weights are 1/RZZ.
-- `coordPrior`: coordinates of the inverted cells (nModel × 3), only used for
-  the smoothing matrix.
-- `dampValue`: damping λ, or `nothing` for mean(m0)/10.
-- `smoothValue`: smoothing length (km), `nothing` or 0 for no smoothing matrix.
+- `RZZ`: uncertainty of each Qm measurement (nData); weights are RZZ².
+- `coordPrior`: coordinates of the inverted cells (nModel × 3), unused by the
+  Tikhonov method (smoothing covariance of the other methods).
+- `dampValue`: damping relative to ||W Ac|| (largest singular value of the weighted
+  matrix, MuRAT 4.1): the penalty is (dampValue ||W Ac||)² ||m||², so 1 weighs model
+  norm and data misfit equally; `nothing` for 0.1, or 0 when smoothing is used.
+- `smoothValue`: weight of the first-difference regulariser `D`, also relative to
+  ||W Ac|| (penalty (smoothValue ||W Ac||)² ||D m||², MuRAT 4.1); `nothing` or 0 for
+  no smoothing. (MATLAB uses it as correlation length of `Murat_smoothing` for the
+  other methods.)
+- `D`: first-difference operator for the columns of `Ac` (`restrict_operator` of
+  `murat_gradient_operator`), or `nothing`.
 - `rng`: random number generator for the FISTA solver.
 
 # Returns
 - `Qc`: inverse Qc per cell (nModel).
 - `misfit`: relative misfit reduction with respect to the starting model.
-- `dampValue`: damping actually used (needed by the synthetic tests).
+- `dampValue`: relative damping actually used (needed by the synthetic tests).
 - `lcurve`: `(rho, eta, reg_param)`.
 """
-function murat_inversion_qc(Ac, Qm, method, iter, RZZ, coordPrior, dampValue, smoothValue; rng)
-    # Data weighting: W = diag(1/RZZ²) multiplies both G and the data
-    w = 1 ./ RZZ
-    W = Diagonal(w .^ 2)
+function murat_inversion_qc(Ac, Qm, method, iter, RZZ, coordPrior, dampValue, smoothValue, D = nothing; rng)
+    # Data weighting: W = diag(RZZ²) multiplies both G and the data (MuRAT 4.1:
+    # "weight by correlation coefficient squared"; for "NonLinear" RZZ is still the
+    # misfit-based uncertainty, so larger uncertainties get larger weights, as MATLAB)
+    W = Diagonal(RZZ .^ 2)
     # Starting model (regionalization): kernel-weighted mean of the data per cell
     m0 = vec(sum(Ac .* Qm, dims = 1)) ./ vec(sum(Ac, dims = 1))
-    # Smoothing covariance with model variance (mean(m0)/10)²; computed as in
-    # MATLAB but not used by the Tikhonov solver
-    CovM = (smoothValue !== nothing && smoothValue != 0) ?
-           murat_smoothing(coordPrior, smoothValue, mean(m0 ./ 10)^2) : 0
-    # Default damping: 1/10 of the mean starting inverse Qc
-    dampValue = dampValue === nothing ? mean(m0 ./ 10) : abs(dampValue)
     method == "Tikhonov" ||
         error("Inversion method '$method' is not available yet in the Julia version (use \"Tikhonov\").")
-    x, misfit, lcurve = tikhonov_solve(W * Ac, W * Qm, dampValue, m0, iter; rng = rng)
+    # Default relative damping 0.1 (0 if smoothing alone regularizes); damping and
+    # smoothing are relative to the largest singular value of the weighted matrix,
+    # so the same values act alike for Qc and Q
+    smoothTikh = smoothValue !== nothing && smoothValue != 0 && D !== nothing && !isempty(D)
+    G = W * Ac
+    dampValue = dampValue !== nothing ? abs(dampValue) : float(eltype(G))(smoothTikh ? 0 : 0.1)
+    normA = opnorm(G)
+    murat_print_regularisation("Qc", normA, dampValue, smoothTikh, smoothValue)
+    x, misfit, lcurve = tikhonov_solve(G, W * Qm, dampValue * normA, m0, iter; rng = rng,
+                                       smoothValue = smoothValue === nothing ? nothing : smoothValue * normA,
+                                       D = D)
     return x, misfit, dampValue, lcurve
 end
 
 """
-    murat_lsqlin_qmean(cf, l, time0, rapsp, Qc, tCm, te) -> (d0, Q0, mDest)
+    murat_coda_constant(cf, l, Qc, tCm, te, D, v, tl) -> cCoda
 
-`Murat_lsqlinQmean`: average coda constant and Q from the coda-normalized
-energy ratios, data for the Q inversion and estimated diffusion constant.
-Returns `(d0, Q0, mDest)`, with `Q0 = [estimates variances]` (2×2).
-Coda normalization: log(E_direct/E_coda · l²)/(2π f) = c - t Q⁻¹, fitted by
-least squares over all traces (c = coda constant, Q⁻¹ = average inverse Q).
-The diffusion constant D is then searched on a grid so that the diffusive
-coda-energy model reproduces the estimated c (best D per trace, averaged).
-MATLAB: `Murat_lsqlinQmean.m` (unconstrained `lsqlin` = least squares here).
+`Murat_codaConstant`: coda constant of each ray from the diffusion model (Wu 1985;
+Wu and Aki 1988; Sato et al. 2012). The coda-normalization data
+d = log(E r²/Ec)/(2π f), with E the direct energy integrated over the body window
+`tl` and Ec the coda energy integrated over [tCm, te] and rescaled to `tl`
+(Ec = tl mean(E_D), as measured by `murat_body`), follow d = -t Q⁻¹ + cCoda with
+
+    cCoda = [1.5 log(4π D) - log(mean(t^-1.5 exp(-r²/(4 D t) - 2π f Qc t))) - log(4π v tl)] / (2π f),
+
+the mean taken over the coda window by the trapezoidal rule on 51 points, in
+logarithms (log-sum-exp) to avoid underflow.
+MATLAB: `Murat_codaConstant.m` (MuRAT 4.1); MuRAT 4.0 used the difference of the
+diffusive energies at the window ends (`(tCm + te)^-1.5` in the first term).
+
+# Arguments
+- `cf`: central frequency (Hz); `l`: ray lengths (km); `Qc`: inverse Qc per ray.
+- `tCm`, `te`: start and end of the coda window per ray (s).
+- `D`: diffusion constant (km²/s), scalar.
+- `v`: average S-wave velocity (km/s); `tl`: length of the body-wave window (s).
+
+# Returns
+- `cCoda`: coda constant per ray, `NaN` where it is not finite.
+"""
+function murat_coda_constant(cf, l, Qc, tCm, te, D, v, tl)
+    FT = float(promote_type(typeof(cf), eltype(l), eltype(Qc), eltype(tCm), eltype(te), typeof(D),
+                            typeof(v), typeof(tl)))
+    nT = 51
+    logF(t) = -FT(1.5) .* log.(t) .- l .^ 2 ./ (4 .* D .* t) .- FT(2π) * cf .* Qc .* t
+    tj(j) = tCm .+ (te .- tCm) .* (j - 1) ./ (nT - 1)
+    # Log of the trapezoidal mean of exp(logF) over the window: log-sum-exp
+    Xmax = fill(FT(-Inf), length(l))
+    for j in 1:nT
+        Xmax .= max.(Xmax, logF(tj(j)))
+    end
+    S = zeros(FT, length(l))
+    for j in 1:nT
+        S .+= (j == 1 || j == nT ? FT(0.5) : one(FT)) .* exp.(logF(tj(j)) .- Xmax)
+    end
+    logA = Xmax .+ log.(S) .- log(FT(nT - 1))
+    cCoda = (FT(1.5) * log(4FT(π) * D) .- logA .- log(4FT(π) * v * tl)) ./ (2FT(π) * cf)
+    cCoda[.!isfinite.(cCoda)] .= NaN
+    return cCoda
+end
+
+"""
+    fit_qmean(data, time0, cRay) -> (misfit, QiEst, varQi)
+
+Least-squares average inverse Q for `data - cRay = -time0 Q⁻¹`: estimate, sum of
+squared residuals and variance; `(Inf, NaN, NaN)` if a coda constant is `NaN`.
+MATLAB: local function `fitQ` in `Murat_lsqlinQmean.m` (MuRAT 4.1).
+"""
+function fit_qmean(data, time0, cRay)
+    T = float(eltype(data))
+    any(isnan, cRay) && return T(Inf), T(NaN), T(NaN)
+    dataQ = data .- cRay
+    G = -time0
+    GG = dot(G, G)
+    QiEst = dot(G, dataQ) / GG
+    res = G .* QiEst .- dataQ
+    misfit = dot(res, res)
+    dof = max(length(G) - 1, 1)
+    return misfit, QiEst, misfit / dof / GG
+end
+
+"""
+    murat_lsqlin_qmean(cf, l, time0, rapsp, Qc, tCm, te, v, tl, Dfix = nothing)
+        -> (d0, Q0, mDest, cRay)
+
+`Murat_lsqlinQmean`: average inverse Q from the coda-normalized energy ratios,
+data for the Q inversion and diffusion constant.
+The data log(E_direct/E_coda · l²)/(2π f) follow -t Q⁻¹ + cCoda, with the coda constant
+of each ray from the diffusion model (`murat_coda_constant`). For a given diffusion
+constant D the average Q⁻¹ is the least-squares fit after removing cCoda ray by ray.
+With `Dfix` (input `diffusionConstant = "Theoretical"`) D is fixed; otherwise
+(`"Inverted"`) D is the value minimizing the misfit on a logarithmic grid of 241
+values from 1e-3 to 1e3 km²/s, refined by `fminbnd` between the neighbours of the
+grid minimum.
+MATLAB: `Murat_lsqlinQmean.m` of MuRAT 4.1 (MuRAT 4.0 fitted a constant coda constant
+and searched D afterwards).
 
 # Arguments
 - `cf`: central frequency (Hz).
@@ -289,53 +522,48 @@ MATLAB: `Murat_lsqlinQmean.m` (unconstrained `lsqlin` = least squares here).
 - `Qc`: inverse Qc per trace.
 - `tCm`: coda start lapse time per trace (s).
 - `te`: coda end lapse time per trace (s), `tCm + codaWindow`.
+- `v`: average S-wave velocity (km/s).
+- `tl`: length of the body-wave window (s).
+- `Dfix`: fixed diffusion constant (km²/s), or `nothing` to estimate it.
 
 # Returns
-- `d0`: data for the Q inversion, log term minus the coda constant (nData).
-- `Q0`: 2 × 2; row 1 = coda constant, row 2 = average inverse Q;
-  column 1 = estimate, column 2 = variance.
-- `mDest`: mean estimated diffusion constant (km²/s).
+- `d0`: data for the Q inversion, log term minus the coda constant of each ray (nData).
+- `Q0`: 2 × 2, `[mean coda constant  0; average inverse Q  variance]`.
+- `mDest`: diffusion constant used (`Dfix` if given, km²/s).
+- `cRay`: coda constant per ray (nData).
 """
-function murat_lsqlin_qmean(cf, l, time0, rapsp, Qc, tCm, te)
+function murat_lsqlin_qmean(cf, l, time0, rapsp, Qc, tCm, te, v, tl, Dfix = nothing)
     FT = float(promote_type(typeof(cf), eltype(l), eltype(time0), eltype(rapsp), eltype(Qc),
-                            eltype(tCm), eltype(te)))
-    # Linear model data = c - t Q⁻¹ with unknowns [c, Q⁻¹]
+                            eltype(tCm), eltype(te), typeof(v), typeof(tl)))
     data = log.(rapsp .* l .^ 2) ./ (FT(2π) * cf)
-    G = hcat(ones(FT, length(time0)), -time0)
-    x = G \ data
-    # Parameter variances from the residual variance (dof = nData - 2)
-    res = G * x .- data
-    dof = max(size(G, 1) - 2, 1)
-    cov_x = (res' * res) / dof .* pinv(G' * G)
-    Q0 = hcat(x, diag(cov_x))
-    d0 = data .- Q0[1, 1]
-    cEst = Q0[1, 1]
-    # Grid search of D (linear grid 1e-3 to 1e3, 2000 values): for each trace
-    # the D whose diffusive coda constant (1.5 log(4πD) - log A)/(2πf) is
-    # closest to cEst; A = difference of the diffusion energy at the two
-    # coda times. MATLAB writes (tCm + te)^(-1.5) in the first term: kept.
-    # Ties keep the first (smallest) D and traces with A ≤ 0 everywhere get
-    # Ds[1], as MATLAB's min.
-    Ds = FT.(range(1e-3, 1e3, length = 2000))
-    Dest = zeros(FT, length(l))
-    for n in eachindex(l)
-        best, bestr = Ds[1], FT(Inf)
-        for D in Ds
-            A = (tCm[n] + te[n])^(-3 // 2) * exp(-l[n]^2 / (4D * te[n]) - FT(2π) * cf * Qc[n] * te[n]) -
-                tCm[n]^(-3 // 2) * exp(-l[n]^2 / (4D * tCm[n]) - FT(2π) * cf * Qc[n] * tCm[n])
-            A > 0 || continue
-            r = abs(cEst - (FT(1.5) / (FT(2π) * cf) * log(FT(4π) * D) - 1 / (FT(2π) * cf) * log(A)))
-            if isfinite(r) && r < bestr
-                best, bestr = D, r
-            end
-        end
-        Dest[n] = best
+    # Misfit of the average inverse Q fit for a diffusion constant D
+    codaFit(D) = fit_qmean(data, time0, murat_coda_constant(cf, l, Qc, tCm, te, D, v, tl))[1]
+    if Dfix !== nothing
+        mDest = Dfix
+    else
+        # Grid search over log10(D), then local refinement
+        logDs = FT.(range(-3, 3, length = 241))
+        misfit = [codaFit(FT(10)^x) for x in logDs]
+        all(isinf, misfit) &&
+            error("The coda constant is undefined for some rays for all diffusion constants at $cf Hz.")
+        # First minimum, as MATLAB min
+        iMin = argmin(misfit)
+        (iMin == 1 || iMin == length(logDs)) &&
+            @warn "The estimated diffusion constant at $cf Hz is at the edge of the search range [1e-3 1e3]."
+        iL, iR = max(iMin - 1, 1), min(iMin + 1, length(logDs))
+        mDest = FT(10)^fminbnd_matlab(x -> codaFit(FT(10)^x), logDs[iL], logDs[iR])
     end
-    return d0, Q0, mean(Dest)
+    cRay = murat_coda_constant(cf, l, Qc, tCm, te, mDest, v, tl)
+    any(isnan, cRay) &&
+        error(@sprintf("The coda constant is undefined for %d rays with the diffusion constant %.4g at %g Hz.",
+                       count(isnan, cRay), mDest, cf))
+    _, QiEst, varQi = fit_qmean(data, time0, cRay)
+    Q0 = [mean(cRay) zero(FT); QiEst varQi]
+    return data .- cRay, Q0, mDest, cRay
 end
 
 """
-    murat_inversion_q(A, d0, rapsp, method, Q0, iter, coordPrior, dampValue, smoothValue; rng)
+    murat_inversion_q(A, d0, rapsp, method, Q0, iter, coordPrior, dampValue, smoothValue, D = nothing; rng)
         -> (Q, misfit, dampValue, lcurve)
 
 `Murat_inversionQ` (Tikhonov): inversion of the coda-normalized energy
@@ -343,41 +571,51 @@ ratios for Q along the rays. Returns `(Q, misfit, dampValue, lcurve)`.
 The data `d0` (from `murat_lsqlin_qmean`, ≈ -t Q⁻¹ per trace) are modelled
 as `A * Qinv`, with A = minus the travel time spent in each cell, so the
 result is the total-attenuation (inverse Q) value per cell.
-MATLAB: `Murat_inversionQ.m`; only `method == "Tikhonov"` is available. In
-the Tikhonov branch MATLAB does not use `Q0`, `coordPrior` and `smoothValue`
-(they serve the other methods / smoothing), so they are unused here too.
+MATLAB: `Murat_inversionQ.m` of MuRAT 4.1; only `method == "Tikhonov"` is available. In
+the Tikhonov branch MATLAB does not use `Q0` and `coordPrior` (they serve the other
+methods), so they are unused here too.
 
 # Arguments
 - `A`: Q matrix, minus the travel time (s) of each ray in each cell; rows =
   traces, columns = crossed cells (nData × nModel).
 - `d0`: coda-normalized data (nData).
-- `rapsp`: direct-to-coda energy ratios (nData), used for the default damping.
+- `rapsp`: direct-to-coda energy ratios (nData), no longer used (MuRAT 4.1 keeps the
+  argument so that existing calls keep working).
 - `method`: inversion method name (`s.inversionMethod`).
 - `Q0`: average coda constant and inverse Q (2 × 2, see `murat_lsqlin_qmean`).
 - `iter`: maximum solver iterations.
 - `coordPrior`: coordinates of the inverted cells (unused by Tikhonov).
-- `dampValue`: damping λ, or `nothing` for 0.1 × mean(rapsp).
-- `smoothValue`: smoothing length (unused by Tikhonov).
+- `dampValue`: damping relative to ||A|| (largest singular value, MuRAT 4.1): the
+  penalty is (dampValue ||A||)² ||m||²; `nothing` for 0.1, or 0 when smoothing is used.
+- `smoothValue`: weight of the first-difference regulariser `D`, relative to ||A||
+  (MuRAT 4.1); `nothing` or 0 for no smoothing.
+- `D`: first-difference operator for the columns of `A`, or `nothing`.
 - `rng`: random number generator for the FISTA solver.
 
 # Returns
 - `Q`: inverse Q per cell (nModel).
 - `misfit`: relative misfit reduction with respect to the starting model.
-- `dampValue`: damping actually used.
+- `dampValue`: relative damping actually used.
 - `lcurve`: `(rho, eta, reg_param)`.
 """
-function murat_inversion_q(A, d0, rapsp, method, Q0, iter, coordPrior, dampValue, smoothValue; rng)
+function murat_inversion_q(A, d0, rapsp, method, Q0, iter, coordPrior, dampValue, smoothValue, D = nothing; rng)
     MQ = size(A, 2)
     # Starting model (regionalization): d = d0 / (-travel time) = Q⁻¹ per
     # trace, averaged per cell with weights = fraction of the cell's total time
     d = d0 ./ vec(sum(A, dims = 2))
     Ab = abs.(A ./ sum(A, dims = 1))
     m0 = [sum(Ab[Ab[:, i] .> 0, i] .* d[Ab[:, i] .> 0]) for i in 1:MQ]
-    # Default damping: 0.1 × mean energy ratio (as MATLAB)
-    dampValue = dampValue === nothing ? oftype(mean(rapsp), 0.1) * mean(rapsp) : abs(dampValue)
     method == "Tikhonov" ||
         error("Inversion method '$method' is not available yet in the Julia version (use \"Tikhonov\").")
-    x, misfit, lcurve = tikhonov_solve(A, d0, dampValue, m0, iter; rng = rng)
+    # Default relative damping 0.1 (0 if smoothing alone regularizes), relative to the
+    # largest singular value of A as the smoothing weight
+    smoothTikh = smoothValue !== nothing && smoothValue != 0 && D !== nothing && !isempty(D)
+    dampValue = dampValue !== nothing ? abs(dampValue) : float(eltype(A))(smoothTikh ? 0 : 0.1)
+    normA = opnorm(A)
+    murat_print_regularisation("Q", normA, dampValue, smoothTikh, smoothValue)
+    x, misfit, lcurve = tikhonov_solve(A, d0, dampValue * normA, m0, iter; rng = rng,
+                                       smoothValue = smoothValue === nothing ? nothing : smoothValue * normA,
+                                       D = D)
     return x, misfit, dampValue, lcurve
 end
 
@@ -428,8 +666,11 @@ checkerboard and spike tests, for each frequency. Writes the result tables
 in `<label>/TXT` and the L-curve data in `<label>/Tests/LCurve`.
 Third stage of a run, after `murat_data` (measurements, rays, kernels,
 selection) and before `murat_summary` / `murat_plot`.
-MATLAB: `Murat_inversion.m`. Differences: the L-curves are stored in
-`m.Qc.lcurves` and written as text (MATLAB saves figures); the solver
+MATLAB: `Murat_inversion.m` of MuRAT 4.1 (relative damping, first-difference
+smoothing, coda constant per ray, `diffusionConstant`). Differences: the L-curves are
+stored in `m.Qc.lcurves` (keys `"Qc_<f>_Hz"`, `"Q_<f>_Hz"` and, for the synthetic
+tests, `"Qc_Checkerboard_<f>_Hz"`, `"Q_Spike_<f>_Hz"`, ...) and written as text
+(MATLAB saves figures); the solver
 outputs/exit flags of the other methods are not stored; the FISTA random
 start comes from `seed`.
 
@@ -439,8 +680,10 @@ start comes from `seed`.
 
 # Returns
 - `m`, with `m.PD.modvPeakDelay` (nCells × 5 × nFreq), `m.Qc.modvQc` and
-  `m.Q.modvQ` (nCells × 9 × nFreq), relative misfits, damping values,
-  L-curves, coda constants, average Q and diffusion constant. Columns of
+  `m.Q.modvQ` (nCells × 9 × nFreq), relative misfits, relative damping values,
+  L-curves, coda constants (`m.Q.codaConstants`, 2 × nFreq: a priori, estimated),
+  average Q (`m.Q.averageQ`, 2 × 2 × nFreq, see `murat_lsqlin_qmean`) and diffusion
+  constant (`m.Q.estimatedDiffusion`, nFreq). Columns of
   `modv*[:, :, f]`: 1-3 lon, lat, altitude (m); 4 model (peak-delay
   variation, inverse Qc or inverse Q); 5 hit count (peak delay only, zero
   for Qc and Q); 6-7 checkerboard input/output; 8-9 spike input/output.
@@ -454,9 +697,16 @@ function murat_inversion(m::Murat; seed = 0)
     x, y, z = g.x, g.y, g.z
     nxyz = length(x) * length(y) * length(z)
     tWm = s.codaWindow
+    vS = s.averageVelocityS
+    tl = s.bodyWindow
     # Diffusion constant D = v_S / (3 Le⁻¹ B0) per frequency (Wu 1985; Wu and
-    # Aki 1988), from the S velocity, inverse extinction length and albedo
-    D = s.averageVelocityS ./ 3 ./ s.iExtinctionLength ./ s.albedo
+    # Aki 1988), from the S velocity, inverse extinction length and albedo;
+    # "Theoretical" fixes it in the coda-normalization fit, "Inverted" estimates it
+    D = vS ./ 3 ./ s.iExtinctionLength ./ s.albedo
+    diffMethod = lowercase(s.diffusionConstant)
+    diffMethod in ("inverted", "theoretical") ||
+        error("diffusionConstant must be \"Inverted\" or \"Theoretical\".")
+    fixD = diffMethod == "theoretical"
 
     # Data, matrices and selection masks from `murat_data` (rows = traces,
     # columns of the matrices = grid cells; rcXX = cells crossed, retainXX =
@@ -486,8 +736,19 @@ function murat_inversion(m::Murat; seed = 0)
     dValueQ = zeros(nFreq)
     cConstants = zeros(2, nFreq)
     lcurves = Dict{String,Any}()
-    averageQ = nothing
-    averageD = nothing
+    averageQ = zeros(2, 2, nFreq)
+    averageD = zeros(nFreq)
+
+    # First-difference operator on the regular (metric) grid, for the Tikhonov
+    # smoothing (MuRAT 4.1); restricted to the crossed cells in each inversion
+    if size(g.modv, 1) == nxyz
+        Dgrid = murat_gradient_operator(g.modv[:, 1:3])
+    else
+        Dgrid = nothing
+        sm = [something(s.smoothingValueQc, [0.0]); something(s.smoothingValueQ, [0.0])]
+        any(!=(0), sm) && s.inversionMethod == "Tikhonov" &&
+            @warn "Grid of m.grid.modv does not match the model grid: Tikhonov smoothing is not applied."
+    end
 
     # Checkerboard (0/1 blocks of sizeCheck cells) and spike mask, frequency
     # independent (MATLAB builds them inside the loop, once)
@@ -520,12 +781,15 @@ function murat_inversion(m::Murat; seed = 0)
         RZZ_k = RZZ[rtqc, k]
         Qm_k = Qm[rtqc, k]
         coordQc = modvQc[rcqc, 1:3, k]
+        DQc_k = restrict_operator(Dgrid, rcqc)
         sol, fval, dQc, lc = murat_inversion_qc(Ac_k, Qm_k, s.inversionMethod, s.MaximumIterations,
                                                 RZZ_k, coordQc, valueat(s.dampingValueQc, k),
-                                                valueat(s.smoothingValueQc, k); rng = rng)
+                                                valueat(s.smoothingValueQc, k), DQc_k; rng = rng)
         modvQc[rcqc, 4, k] .= sol
         residualQc[k] = fval
-        lcurves["Qc_$(fcName)_Hz"] = lc
+        # L-curves of this frequency, by inversion (MuRAT 4.1 keeps those of the
+        # synthetic tests apart; 4.0 overwrote the data ones with them)
+        lcs = Dict{String,Any}("Qc" => lc)
         @printf("Qc relative misfit reduction at %gHz is: %.4f\n", cf_k, fval)
 
         # Q inversion
@@ -540,32 +804,35 @@ function murat_inversion(m::Murat; seed = 0)
         rapE_k = rapE[keep, k]
         tCm = tCoda[keep, k]
         coordQ = modvQ[rcq, 1:3, k]
+        DQ_k = restrict_operator(Dgrid, rcq)
         te = tCm .+ tWm
-        # A priori coda constant per trace from the diffusion model with D_k
-        # (only printed and stored for comparison); Complex because the log
-        # argument can be negative, as MATLAB's log; the real part is used
-        cCoda = 1.5 / 2 / π / cf_k * log(4π * D_k) .-
-                1 / 2 / π / cf_k .* log.(Complex.(te .^ (-1.5) .* exp.(-l .^ 2 ./ 4 ./ D_k ./ te .-
-                                                                   2π * cf_k .* Qc_k .* te) .-
-                                                tCm .^ (-1.5) .* exp.(-l .^ 2 ./ 4 ./ D_k ./ tCm .-
-                                                                      2π * cf_k .* Qc_k .* tCm)))
-        # Estimated coda constant, average Q⁻¹ and diffusion constant
-        d0, Q0, mDest = murat_lsqlin_qmean(cf_k, l, time0_k, rapE_k, Qc_k, tCm, te)
+        # A priori coda constant per trace from the diffusion model with the
+        # theoretical D_k (printed and stored for comparison; NaN rays left out)
+        cCoda = murat_coda_constant(cf_k, l, Qc_k, tCm, te, D_k, vS, tl)
+        cPrior = mean(filter(!isnan, cCoda))
+        # Coda constant per ray (cSynth, also used by the synthetic tests), average
+        # Q⁻¹ and diffusion constant (fixed to D_k for "Theoretical")
+        Dfix_k = fixD ? D_k : nothing
+        d0, Q0, mDest, cSynth = murat_lsqlin_qmean(cf_k, l, time0_k, rapE_k, Qc_k, tCm, te, vS, tl, Dfix_k)
         cEst = Q0[1, 1]
-        cConstants[:, k] .= (mean(real.(cCoda)), cEst)
-        @printf("A priori and estimated coda constants are %.4g and %.4g at %g Hz\n",
-                mean(real.(cCoda)), cEst, cf_k)
-        @printf("A priori and estimated diffusion constants are %.4g and %.4g at %g Hz\n",
-                D_k, mDest, cf_k)
-        # Only the last frequency's values are kept (as MATLAB)
-        averageQ, averageD = Q0, mDest
+        cConstants[:, k] .= (cPrior, cEst)
+        @printf("A priori and estimated coda constants are %.4g and %.4g at %g Hz\n", cPrior, cEst, cf_k)
+        if fixD
+            @printf("Theoretical diffusion constant %.4g fixed in the inversion at %g Hz\n", D_k, cf_k)
+        else
+            @printf("A priori and estimated diffusion constants are %.4g and %.4g at %g Hz\n",
+                    D_k, mDest, cf_k)
+        end
+        # Every frequency is kept (MuRAT 4.1; 4.0 kept the last one)
+        averageQ[:, :, k] .= Q0
+        averageD[k] = mDest
         solQ, fvalQ, dQ, lcQ = murat_inversion_q(A_k, d0, rapE_k, s.inversionMethod, Q0,
                                                  s.MaximumIterations, coordQ,
                                                  valueat(s.dampingValueQ, k),
-                                                 valueat(s.smoothingValueQ, k); rng = rng)
+                                                 valueat(s.smoothingValueQ, k), DQ_k; rng = rng)
         modvQ[rcq, 4, k] .= solQ
         residualQ[k] = fvalQ
-        lcurves["Q_$(fcName)_Hz"] = lcQ
+        lcs["Q"] = lcQ
         @printf("Q relative misfit reduction at %gHz is: %.4f\n", cf_k, fvalQ)
 
         # Checkerboard
@@ -579,35 +846,40 @@ function murat_inversion(m::Murat; seed = 0)
         # Synthetic Qc data from the input, inverted with the same matrix,
         # weights and damping as the real data (col 7 = recovered model)
         re_check = Ac_k * modvQc[rcqc, 6, k]
-        solc, _, _, _ = murat_inversion_qc(Ac_k, re_check, s.inversionMethod, s.MaximumIterations,
-                                           RZZ_k, coordQc, dQc, valueat(s.smoothingValueQc, k); rng = rng)
+        solc, _, _, lcs["Qc_Checkerboard"] = murat_inversion_qc(Ac_k, re_check, s.inversionMethod, s.MaximumIterations,
+                                           RZZ_k, coordQc, dQc, valueat(s.smoothingValueQc, k), DQc_k;
+                                           rng = rng)
         modvQc[rcqc, 7, k] .= solc
 
-        # Q tests reuse the Qc inputs (cols 6-8). Synthetic energy ratios
-        # E = exp(2πf (c + ∫Q⁻¹)) / l² go through the same coda-normalization
-        # fit and Q inversion as the real data
+        # Q tests reuse the Qc inputs (cols 6-8). MATLAB quirk kept: col 7 (the Qc
+        # checkerboard output) is copied too, so cells not crossed by Q rays keep the
+        # Qc output in modvQ col 7. Synthetic energy ratios
+        # E = exp(2πf (c + ∫Q⁻¹)) / l², with the coda constant c of each ray (MuRAT
+        # 4.1; 4.0 used the mean), go through the same coda-normalization fit and Q
+        # inversion as the real data
         modvQ[:, 6:8, k] .= modvQc[:, 6:8, k]
         re_checkQ = A_k * modvQ[rcq, 6, k]
-        synth = exp.(2π * cf_k .* (cEst .+ re_checkQ)) ./ l .^ 2
-        d0c, Q0c, _ = murat_lsqlin_qmean(cf_k, l, time0_k, synth, Qc_k, tCm, te)
-        solcQ, _, _, _ = murat_inversion_q(A_k, d0c, rapE_k, s.inversionMethod, Q0c,
+        synth = exp.(2π * cf_k .* (cSynth .+ re_checkQ)) ./ l .^ 2
+        d0c, Q0c, _ = murat_lsqlin_qmean(cf_k, l, time0_k, synth, Qc_k, tCm, te, vS, tl, Dfix_k)
+        solcQ, _, _, lcs["Q_Checkerboard"] = murat_inversion_q(A_k, d0c, rapE_k, s.inversionMethod, Q0c,
                                            s.MaximumIterations, coordQ, dQ,
-                                           valueat(s.smoothingValueQ, k); rng = rng)
+                                           valueat(s.smoothingValueQ, k), DQ_k; rng = rng)
         modvQ[rcq, 7, k] .= solcQ
 
         # Spike
         # (same procedure as the checkerboard, input col 8, output col 9)
         if spikeInput !== nothing
             re_spike = Ac_k * modvQc[rcqc, 8, k]
-            sols, _, _, _ = murat_inversion_qc(Ac_k, re_spike, s.inversionMethod, s.MaximumIterations,
-                                               RZZ_k, coordQc, dQc, valueat(s.smoothingValueQc, k); rng = rng)
+            sols, _, _, lcs["Qc_Spike"] = murat_inversion_qc(Ac_k, re_spike, s.inversionMethod, s.MaximumIterations,
+                                               RZZ_k, coordQc, dQc, valueat(s.smoothingValueQc, k), DQc_k;
+                                               rng = rng)
             modvQc[rcqc, 9, k] .= sols
             re_spikeQ = A_k * modvQ[rcq, 8, k]
-            synth = exp.(2π * cf_k .* (cEst .+ re_spikeQ)) ./ l .^ 2
-            d0s, Q0s, _ = murat_lsqlin_qmean(cf_k, l, time0_k, synth, Qc_k, tCm, te)
-            solsQ, _, _, _ = murat_inversion_q(A_k, d0s, rapE_k, s.inversionMethod, Q0s,
+            synth = exp.(2π * cf_k .* (cSynth .+ re_spikeQ)) ./ l .^ 2
+            d0s, Q0s, _ = murat_lsqlin_qmean(cf_k, l, time0_k, synth, Qc_k, tCm, te, vS, tl, Dfix_k)
+            solsQ, _, _, lcs["Q_Spike"] = murat_inversion_q(A_k, d0s, rapE_k, s.inversionMethod, Q0s,
                                                s.MaximumIterations, coordQ, dQ,
-                                               valueat(s.smoothingValueQ, k); rng = rng)
+                                               valueat(s.smoothingValueQ, k), DQ_k; rng = rng)
             modvQ[rcq, 9, k] .= solsQ
         end
 
@@ -622,7 +894,8 @@ function murat_inversion(m::Murat; seed = 0)
                     vcat(["Lon", "Lat", "Depth", "Qc", "HitC"], hdr9), modvQc[:, :, k])
         write_table(outdir(m, "TXT", "Q_$(fcName)_Hz.txt"),
                     vcat(["Lon", "Lat", "Depth", "Q", "HitC"], hdr9), modvQ[:, :, k])
-        for (name, lc) in (("Qc", lc), ("Q", lcQ))
+        for (name, lc) in lcs
+            lcurves["$(name)_$(fcName)_Hz"] = lc
             write_table(outdir(m, "Tests", "LCurve", "L-curve_$(name)_$(fcName)_Hz.txt"),
                         ["rho", "eta", "reg_param"], hcat(lc...))
         end
