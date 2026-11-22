@@ -1,7 +1,7 @@
 name = "MuRAT"
 uuid = "5f0c2a9e-8f1d-4b7a-9c3e-2d6b1a4e7f10"
 version = "0.2.0"
-authors = ["Chiara Nardoni", "Luca De Siena"]
+authors = ["Chiara Nardoni", "Luca De Siena", "Boris Kaus"]
 
 [deps]
 DSP = "717857b8-e6f2-59f4-9121-6e50c889abd2"
