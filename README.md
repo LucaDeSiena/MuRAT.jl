@@ -201,8 +201,9 @@ In Julia the results are in the same places as in the MATLAB structure
 
 ### Files and folders
 
-- An existing `label` folder is moved to `label_old` (MATLAB deletes or renames
-  it). Intermediate results are compressed JLD2 files in `label/temp` instead of
+- An existing `label` folder is moved to the first free name among `label_old`,
+  `label_old_2`, ... (as MATLAB MuRAT 4.1; nothing is deleted). Intermediate
+  results are compressed JLD2 files in `label/temp` instead of
   `.mat` files in `./temp`, and `Murat_inverse.jld2` contains only the inversion
   results instead of repeating the whole structure. To redo only the inversion,
   e.g. with other damping values, load `Murat_forward.jld2` (or the inverse file),
