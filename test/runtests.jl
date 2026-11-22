@@ -120,6 +120,7 @@ using Random
         p = MuRAT.pchip(x, y, collect(0:0.01:1))
         @test all(diff(p) .>= -1e-12)                 # monotone where the data are
         @test MuRAT.pchip([0.0, 1.0], [0.0, 2.0], [0.5, 2.0]) ≈ [1.0, 4.0]
+        @test MuRAT.pchip([0, 1, 2], [0, 1, 4], [0.5]) isa Vector{Float64}   # integers: Float64
     end
 
     @testset "checkerboard and robust fit" begin
