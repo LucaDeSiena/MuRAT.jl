@@ -695,6 +695,16 @@ using Random
             @test m.PD.inversionMatrixPeakDelay isa MuRAT.SparseMatrixCSC
             @test m.Q.inversionMatrixQ isa MuRAT.SparseMatrixCSC
 
+            # murat_selection (run by murat_data) averages the components: with 2 or 3
+            # components it cannot run again on its own output. Here the 448 traces are
+            # read as 224 two-component recordings, on a copy of m
+            mc = Murat(deepcopy(m.input), (MuRAT.MuratSection(copy(getfield(getfield(m, f), :d)))
+                                           for f in (:grid, :rays, :PD, :Qc, :Q))...)
+            mc.input.components, mc.input.declustering = 2, nothing
+            redirect_stdout(() -> murat_selection(mc), devnull)
+            @test size(mc.PD.peakDelay, 1) == 224
+            @test_throws "already" redirect_stdout(() -> murat_selection(mc), devnull)
+
             # A trace that fails in the data stage (here: P pick after the end of the
             # trace) is skipped with a warning; the other traces are not affected
             files = m.grid.listSac

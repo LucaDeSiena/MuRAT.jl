@@ -261,6 +261,9 @@ Called at the end of `murat_data`; prepares the data and masks used by the
 peak-delay, Qc and Q inversions.
 MATLAB: `Murat_selection.m` (the declustering figures are not produced here;
 the declustering masks are stored in `m.Qc.declustered` and `m.Q.declustered`).
+With one component it can be run again (e.g. after changing the selection
+settings); with 2 or 3 components a second call is an error, since the per-trace
+data have been replaced by the averages per recording.
 
 # Arguments
 - `m`: `Murat` container filled by `murat_data` (one row per trace).
@@ -297,6 +300,11 @@ function murat_selection(m::Murat)
     tCoda = m.Qc.tCoda
     dataL, nFreq = size(peakd)
     nModel = size(g.modv, 1)
+    # The data must still have one row per trace (with 2-3 components the first call
+    # replaced them by the averages per recording)
+    dataL == length(g.listSac) ||
+        error("murat_selection has already been applied to these data (murat_data runs it): " *
+              "with $components components it needs the per-trace data, run murat_data again.")
 
     Declust === nothing || println("Waveforms used before Qc and Q declustering: $(length(g.listSac))")
 
