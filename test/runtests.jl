@@ -451,6 +451,15 @@ using Random
         @test p[1, 1] == 2 && p[1, 2] == 20 && p[2, 1] == 5 && isnan(p[2, 2])
         @test isnan(qm[1, 1]) && isnan(rz[1, 1]) && qm[2, 1] ≈ 0.05 && qm[1, 2] ≈ 0.2
         @test ra == [2.0 20; 5 50] && rc == ra
+        # A rejected trace (NaN measurements) is skipped like a missing component
+        # (MATLAB 4.1 returns NaN for the whole recording)
+        pdn, qn = copy(pd), copy(q)
+        pdn[6, :] .= NaN
+        qn[6, :] .= NaN
+        missn = copy(miss)
+        missn[6, :, 1] .= true                      # NaN peak delays fail the limits
+        p, qm, rz, ra, rc = MuRAT.murat_components(3, pdn, qn, qn, pdn, pdn, missn)
+        @test p[2, 1] == 4.5 && qm[2, 1] ≈ 0.045 && rz[2, 2] ≈ 0.45 && ra == [2.0 20; 4.5 45] && rc == ra
 
         # Qc retained: "NonLinear" = positive Qc and uncertainty below fT
         Qm = [0.01, 0.02, -0.01, 0.03, 0.0, 0.02]

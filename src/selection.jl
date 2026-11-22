@@ -76,7 +76,10 @@ end
 recording, ignoring the missing ones.
 The components of one recording are consecutive traces (`comp` rows per
 group); a value is NaN when no component of the group is valid.
-MATLAB: `Murat_components.m`.
+MATLAB: `Murat_components.m`. Difference: a NaN component (trace rejected in
+`murat_data`, e.g. coda window cut by the end of that file) is skipped like a missing
+one; in MATLAB 4.1 it makes the average of the recording NaN (`NaN * 0` is NaN), so
+the other components are lost.
 
 # Arguments
 - `comp`: number of components (2 or 3).
@@ -92,8 +95,10 @@ function murat_components(comp, peakd1, Qm1, RZZ1, rapsp1, rapspcn1, compMissing
     nG = dataL ÷ comp
     peakd, Qm, RZZ, rapsp, rapspcn = (fill(NaN, nG, lcf) for _ in 1:5)
     # Mean of the valid entries of each column of a comp × nFreq block, written to
-    # row g of `out` (NaN where no entry is valid)
+    # row g of `out` (NaN where no entry is valid). NaN entries (traces rejected in
+    # murat_data) count as missing: MATLAB 4.1 lets them make the whole mean NaN
     function avg!(out, blk, valid, g)
+        valid = valid .& .!isnan.(blk)
         n = vec(sum(valid, dims = 1))
         s = vec(sum(blk .* valid, dims = 1))
         out[g, :] .= ifelse.(n .== 0, NaN, s ./ n)
