@@ -226,9 +226,9 @@ function murat_declustering(origin, ending, x, y, z, QcM, uncertainty, locations
     # and row index (column 8), sort by station latitude then column 7, and keep the
     # last row per station, i.e. the largest 1/uncertainty
     for i in 1:lon_step-1, j in 1:lat_step-1, k in 1:z_step-1
-        f = findall((loc[:, 1] .> lon_grid[i]) .& (loc[:, 1] .< lon_grid[i+1]) .&
-                    (loc[:, 2] .> lat_grid[j]) .& (loc[:, 2] .< lat_grid[j+1]) .&
-                    (loc[:, 3] .> z_grid[k]) .& (loc[:, 3] .< z_grid[k+1]))
+        f = @views findall((loc[:, 1] .> lon_grid[i]) .& (loc[:, 1] .< lon_grid[i+1]) .&
+                           (loc[:, 2] .> lat_grid[j]) .& (loc[:, 2] .< lat_grid[j+1]) .&
+                           (loc[:, 3] .> z_grid[k]) .& (loc[:, 3] .< z_grid[k+1]))
         isempty(f) && continue
         ev = hcat(loc[f, :], QcM == "Linear" ? uncertainty[f] : 1 ./ uncertainty[f], f)
         d, _ = sortrows_matlab(ev, [4, 7])
@@ -301,7 +301,7 @@ function murat_selection(m::Murat)
     tCoda = tCoda[idx, :]
     locationsDeg = locationsDeg[idx, :]
     raysplot = raysplot[:, :, idx]
-    Ac = Ac[idx, :, :]
+    components == 1 || (Ac = Ac[idx, :, :])   # all rows kept with one component: no copy
     Apd = Apd[idx, :]
     A = A[idx, :]
     if components > 1

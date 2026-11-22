@@ -82,6 +82,18 @@ frequencies).
   order.
 """
 function murat_kernels(T, event, station, modv, v, kT, B0, Le_1, lapseTimeMethod)
+    K, r, _ = kernels_with_axes(T, event, station, modv, v, kT, B0, Le_1, lapseTimeMethod)
+    return K, r
+end
+
+"""
+    kernels_with_axes(T, event, station, modv, v, kT, B0, Le_1, lapseTimeMethod)
+        -> (K, r, axes)
+
+`murat_kernels`, also returning the kernel grid vectors `axes = (x, y, z)` (m;
+z descending), equal to `grid_axes(r)` but without sorting the Nxyz coordinates.
+"""
+function kernels_with_axes(T, event, station, modv, v, kT, B0, Le_1, lapseTimeMethod)
     # Time step (s) of the Paasschens functions
     DT = 0.5
     lR = length(B0)
@@ -116,10 +128,10 @@ function murat_kernels(T, event, station, modv, v, kT, B0, Le_1, lapseTimeMethod
 
     # Distances (km) of each grid point from the source (r1) and the station (r2);
     # only points inside the ellipsoid r1 + r2 < v T get a kernel value
-    r1 = sqrt.((r_grid[:, 1] .- xyzs[1]) .^ 2 .+ (r_grid[:, 2] .- xyzs[2]) .^ 2 .+
-               (r_grid[:, 3] .- xyzs[3]) .^ 2) ./ 1000
-    r2 = sqrt.((r_grid[:, 1] .- xyzr[1]) .^ 2 .+ (r_grid[:, 2] .- xyzr[2]) .^ 2 .+
-               (r_grid[:, 3] .- xyzr[3]) .^ 2) ./ 1000
+    r1 = @views sqrt.((r_grid[:, 1] .- xyzs[1]) .^ 2 .+ (r_grid[:, 2] .- xyzs[2]) .^ 2 .+
+                      (r_grid[:, 3] .- xyzs[3]) .^ 2) ./ 1000
+    r2 = @views sqrt.((r_grid[:, 1] .- xyzr[1]) .^ 2 .+ (r_grid[:, 2] .- xyzr[2]) .^ 2 .+
+                      (r_grid[:, 3] .- xyzr[3]) .^ 2) ./ 1000
     interior = r1 .+ r2 .< T * v
 
     # Catalog of Paasschens functions
@@ -163,10 +175,20 @@ function murat_kernels(T, event, station, modv, v, kT, B0, Le_1, lapseTimeMethod
             end
         end
     end
-    # Back to the original reference (m)
+    # Back to the original reference (m); the grid vectors shifted the same way
     r_out = r_grid .+ reshape(collect(origin), 1, 3)
-    return K, r_out
+    axes_out = (sort(unique(x_grid .+ origin[1])), sort(unique(y_grid .+ origin[2])),
+                sort(unique(z_grid .+ origin[3]), rev = true))
+    return K, r_out, axes_out
 end
+
+"""
+    grid_axes(r) -> (x, y, z)
+
+Grid vectors of a grid in MuRAT list order (`r`: n × ≥3, `[x y z ...]`): the sorted
+unique coordinates, z descending.
+"""
+grid_axes(r) = (sort(unique(r[:, 1])), sort(unique(r[:, 2])), sort(unique(r[:, 3]), rev = true))
 
 """
     convolution_catalog(R, t0_R, A_R, codaM, T, DT, v, D0, DR) -> Kint
@@ -238,18 +260,19 @@ the second one); the kernel figure is not produced here.
 - `a`: Qc inversion matrix row (length nModel), sum 1.
 """
 function murat_coda_matrix(modvQc, K::AbstractVector, r)
-    # Kernel as meshgrid array (ny, nx, nz); z axis descending as in the list order
-    xK = sort(unique(r[:, 1]))
-    yK = sort(unique(r[:, 2]))
-    zK = sort(unique(r[:, 3]), rev = true)
-    KMesh = fold_field(xK, yK, zK, K)
-    # Inversion grid nodes as meshgrid arrays
-    x = sort(unique(modvQc[:, 1]))
-    y = sort(unique(modvQc[:, 2]))
-    z = sort(unique(modvQc[:, 3]), rev = true)
-    X, Y, Z = meshgrid3(x, y, z)
+    return coda_matrix_row(K, grid_axes(r), grid_axes(modvQc))
+end
+
+"""
+    coda_matrix_row(K, kaxes, iaxes) -> a
+
+`murat_coda_matrix` with the grid vectors of the kernel grid (`kaxes`) and of the
+inversion grid (`iaxes`) given, as returned by `grid_axes`; `murat_data` computes
+them once per kernel and once per run.
+"""
+function coda_matrix_row(K::AbstractVector, kaxes, iaxes)
     # As MATLAB interp3: NaN where the inversion node is outside the kernel grid
-    mK = interp3_linear(xK, yK, zK, KMesh, X, Y, Z)
+    mK = kernel_on_grid(K, kaxes, iaxes)
     if any(isnan, mK) || all(==(0), mK)
         mK[isnan.(mK)] .= floatmin(Float64)
         mK[mK .== 0] .= floatmin(Float64)
@@ -260,26 +283,22 @@ function murat_coda_matrix(modvQc, K::AbstractVector, r)
 end
 
 """
-    kernel_on_grid(modvQc, K, r) -> (mK, x, y, z)
+    kernel_on_grid(K, kaxes, iaxes) -> mK
 
-Kernel `K` (one frequency, on the kernel grid `r`) linearly interpolated at the
-nodes of the inversion grid `modvQc` (NaN outside the kernel grid, as MATLAB
-`interp3`).
+Kernel `K` (one frequency, MuRAT list order on the grid with vectors `kaxes`)
+linearly interpolated at the nodes of the inversion grid with vectors `iaxes`
+(NaN outside the kernel grid, as MATLAB `interp3`). Grid vectors as `grid_axes`
+(z descending).
 
 # Returns
 - `mK`: kernel on the inversion grid, meshgrid array (ny, nx, nz).
-- `x`, `y`, `z`: inversion grid vectors (m; z descending).
 """
-function kernel_on_grid(modvQc, K::AbstractVector, r)
-    xK = sort(unique(r[:, 1]))
-    yK = sort(unique(r[:, 2]))
-    zK = sort(unique(r[:, 3]), rev = true)
-    KMesh = fold_field(xK, yK, zK, K)
-    x = sort(unique(modvQc[:, 1]))
-    y = sort(unique(modvQc[:, 2]))
-    z = sort(unique(modvQc[:, 3]), rev = true)
-    X, Y, Z = meshgrid3(x, y, z)
-    return interp3_linear(xK, yK, zK, KMesh, X, Y, Z), x, y, z
+function kernel_on_grid(K::AbstractVector, kaxes, iaxes)
+    xK, yK, zK = kaxes
+    x, y, z = iaxes
+    # Kernel as meshgrid array (ny, nx, nz): `fold_field` without copying
+    KMesh = PermutedDimsArray(reshape(K, length(zK), length(yK), length(xK)), (2, 3, 1))
+    return [interp3_linear(xK, yK, zK, KMesh, xi, yj, zk) for yj in y, xi in x, zk in z]
 end
 
 """
@@ -332,13 +351,24 @@ is not produced here.
 - `a`: Qc inversion matrix row (length nModel), sum 1.
 """
 function murat_coda_matrix_differential(modvQc, KS::AbstractVector, rS, KE::AbstractVector, rE)
-    mKS, x, y, z = kernel_on_grid(modvQc, KS, rS)
-    mKE, _, _, _ = kernel_on_grid(modvQc, KE, rE)
-    (any(isnan, mKS) || all(==(0), mKS)) && fix_kernel!(mKS, KS, rS, x, y, z)
-    (any(isnan, mKE) || all(==(0), mKE)) && fix_kernel!(mKE, KE, rE, x, y, z)
+    return coda_matrix_row_differential(KS, rS, grid_axes(rS), KE, rE, grid_axes(rE),
+                                        grid_axes(modvQc))
+end
+
+"""
+    coda_matrix_row_differential(KS, rS, aS, KE, rE, aE, iaxes) -> a
+
+`murat_coda_matrix_differential` with the grid vectors of the two kernel grids
+(`aS`, `aE`) and of the inversion grid (`iaxes`) given, as returned by `grid_axes`.
+"""
+function coda_matrix_row_differential(KS::AbstractVector, rS, aS, KE::AbstractVector, rE, aE, iaxes)
+    mKS = kernel_on_grid(KS, aS, iaxes)
+    mKE = kernel_on_grid(KE, aE, iaxes)
+    (any(isnan, mKS) || all(==(0), mKS)) && fix_kernel!(mKS, KS, rS, iaxes...)
+    (any(isnan, mKE) || all(==(0), mKE)) && fix_kernel!(mKE, KE, rE, iaxes...)
     # Sensitivity of the energy lost between the start and the end of the window
     mK = -(mKE .- mKS)
-    fix_kernel!(mK, KE, rE, x, y, z)
+    fix_kernel!(mK, KE, rE, iaxes...)
     a = unfold_field(mK)
     return a ./ sum(a)
 end

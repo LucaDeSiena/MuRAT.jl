@@ -406,6 +406,31 @@ using Random
             end
             @test isfile(joinpath("MSH_old", "temp", "Murat_inverse.jld2"))
             @test isdir("MSH_old_2") && isdir("MSH")
+
+            # Ray matrices are stored sparse
+            @test m.PD.inversionMatrixPeakDelay isa MuRAT.SparseMatrixCSC
+            @test m.Q.inversionMatrixQ isa MuRAT.SparseMatrixCSC
+
+            # A trace that fails in the data stage (here: P pick after the end of the
+            # trace) is skipped with a warning; the other traces are not affected
+            files = m.grid.listSac
+            mkdir("sac_fail")
+            for f in files
+                cp(f, joinpath("sac_fail", basename(f)))
+            end
+            bad = joinpath("sac_fail", basename(files[2]))
+            bytes = read(bad)
+            swap = !(1 <= reinterpret(Int32, bytes[305:308])[1] <= 20)     # nvhdr, as read_sac
+            a = reinterpret(UInt8, [swap ? bswap(1.0f6) : 1.0f6])
+            bytes[33:36] .= a                                              # header a (P pick)
+            write(bad, bytes)
+            input.dataDirectory, input.label = "sac_fail", "fail"
+            mf = @test_logs warnings... murat_checks(input)
+            @test_logs (:warn, r"Skipping .*Picking is after the end") redirect_stdout(() -> murat_data(mf), devnull)
+            @test all(isnan, mf.Qc.inverseQc[2, :]) && all(isnan, mf.PD.peakDelay[2, :])
+            @test iszero(mf.PD.inversionMatrixPeakDelay[2, :]) && iszero(mf.Qc.inversionMatrixQc[2, :, :])
+            @test mf.PD.inversionMatrixPeakDelay[3:end, :] == m.PD.inversionMatrixPeakDelay[3:end, :]
+            @test isequal(mf.Qc.inverseQc[3:end, :], m.Qc.inverseQc[3:end, :])
         end
     end
 end
