@@ -171,18 +171,38 @@ rejects any measurement (only Qc > 0 and the 2-standard-deviation limit remain).
 - `fT`: uncertainty threshold (input `fitTresholdLinear`).
 - `Qm`, `RZZ`: inverse Qc and its uncertainty, one per recording.
 - `QcM`: `"Linearized"` or `"NonLinear"`.
+- `rayLength`: ray length of each recording (m), used with `minRayLength`.
+- `minRayLength`: minimum ray length (km); shorter rays are not used for Qc
+  (default 0: all rays).
+- `centre`: outlier selection for `"Linearized"`: `"mean"` (default, MuRAT: keep
+  Qc⁻¹ < mean + `nStd` std) or `"median"` (robust: keep Qc⁻¹ within
+  median ± `nStd` · 1.4826 MAD, the MAD scaled to a std).
+- `nStd`: width of the selection in standard deviations (default 2).
+The ray-length cut is applied first, so the mean/median and the spread are
+computed on the rays that are kept. With the defaults the selection is the MATLAB one.
 
 # Returns
 - `retain`: Bool, one per recording.
 """
-function murat_retain_qc(fT, Qm, RZZ, QcM)
+function murat_retain_qc(fT, Qm, RZZ, QcM; rayLength = nothing, minRayLength = 0,
+                         centre = "mean", nStd = 2)
+    centre in ("mean", "median") ||
+        error("QcSelectionCentre must be \"mean\" or \"median\", not \"$centre\"")
+    longEnough = (rayLength === nothing || minRayLength <= 0) ? trues(length(Qm)) :
+                 rayLength ./ 1000 .>= minRayLength
     if QcM == "Linearized"
-        tmp = (Qm .> 0) .& (RZZ .< 1 / fT)
-        lim = mean(Qm[tmp]) + 2 * std(Qm[tmp])
-        return tmp .& (Qm .< lim)
+        tmp = (Qm .> 0) .& (RZZ .< 1 / fT) .& longEnough
+        x = Qm[tmp]
+        if centre == "mean"
+            return tmp .& (Qm .< mean(x) + nStd * std(x))
+        else
+            med = median(x)
+            spread = 1.4826 * median(abs.(x .- med))
+            return tmp .& (abs.(Qm .- med) .< nStd * spread)
+        end
     elseif QcM == "NonLinear"
         # fT = 0: below the largest uncertainty (MATLAB max ignores NaN)
-        return (Qm .> 0) .& (RZZ .< (fT == 0 ? maximum(filter(!isnan, RZZ)) : fT))
+        return (Qm .> 0) .& (RZZ .< (fT == 0 ? maximum(filter(!isnan, RZZ)) : fT)) .& longEnough
     end
     error("Unknown Qc measurement $QcM")
 end
@@ -346,7 +366,9 @@ function murat_selection(m::Murat)
     # (optionally declustered) and the cells crossed by the retained data
     for i in 1:nFreq
         pab, lpd, rpd, rcpd = murat_retain_peak_delay(t_phase, l10pd[:, i], yesPD[:, i], Apd, s.stDevPD)
-        rQc = murat_retain_qc(fT, Qm[:, i], RZZ[:, i], QcM)
+        rQc = murat_retain_qc(fT, Qm[:, i], RZZ[:, i], QcM; rayLength = luntot,
+                              minRayLength = s.QcMinRayLength, centre = s.QcSelectionCentre,
+                              nStd = s.QcSelectionNStd)
         if Declust !== nothing
             keep = murat_declustering(s.origin, s.ending, g.x, g.y, g.z, QcM, RZZ[:, i],
                                       locationsDeg, Declust)

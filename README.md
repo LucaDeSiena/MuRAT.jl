@@ -17,7 +17,7 @@ REPL).
 In the Julia REPL, press `]` to enter the package mode, then:
 
 ```
-pkg> add https://github.com/CNardoni/MuRAT.jl
+pkg> add https://github.com/LucaDeSiena/MuRAT.jl
 pkg> test MuRAT
 ```
 
@@ -35,7 +35,7 @@ features; install only those you need:
 | CairoMakie | you want the figures (PNG) | no figures (message at the end of the run) |
 | MAT | you set `SaveMatFiles = 1` (`.mat` files for MATLAB) | no `.mat` files (message at the end of the run) |
 | NCDatasets | your input uses `namev = "LITHO1.0.nc"` | the run stops at the start with an error asking for it |
-| GeophysicalModelGenerator | you want the topography on the vertical sections (`topo` keyword) | figures without topography |
+| GeophysicalModelGenerator (0.8 or later) | you set `topography = true` (topography on the vertical sections of the figures) | the run stops at the start with a message giving the command to install it (if installed, it is loaded automatically) |
 
 Install them with, e.g., `pkg> add CairoMakie MAT`, and load them with `using`
 before the run; MuRAT.jl then enables the feature automatically (Julia package
@@ -138,9 +138,17 @@ Fields that exist only in the Julia version (all optional):
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `velocityFolder` | `"velocity_models"` | folder of the velocity model file |
-| `kernelType` | `"differential"` | `"differential"`: kernel at the coda start minus kernel at the coda end (as MuRAT 4.0); `"middle"`: one kernel at the middle of the coda window |
+| `kernelType` | `"differential"` | `"differential"`: kernel at the coda start minus kernel at the coda end (as MuRAT 4.0); `"middle"`: one kernel at the middle of the coda window; `"average"`: mean of the kernels at the centres of `nSubwindows` equal subwindows of the coda window |
+| `nSubwindows` | `5` | number of subwindows for `kernelType = "average"` |
+| `QcMinRayLength` | `0` | minimum ray length (km) of the data used for Qc (0 = all) |
+| `QcSelectionCentre` | `"mean"` | Qc outlier selection for `"Linearized"`: `"mean"` keeps Qc⁻¹ < mean + n std (as MATLAB); `"median"` keeps Qc⁻¹ within median ± n · 1.4826 MAD (robust to outliers) |
+| `QcSelectionNStd` | `2` | n, width of the Qc selection in standard deviations |
 | `plotInterpolation` | `3` | refinement factor of the result and checkerboard maps (1 = flat cells on the grid) |
+| `paraviewInterpolation` | `false` | `true` also writes `Results/MuRAT_<f>_Hz_interp.vts`, models and tests trilinearly interpolated on a grid 5 times finer, as the interpolated maps of the `.mat` files (the standard `.vts` stays on the inversion grid) |
 | `SaveMatFiles` | `0` | `1` writes the `.mat` files listed in *Outputs* |
+| `topography` | `false` | `true` draws the topography on the vertical sections of the figures (see *Topography*) |
+| `topographyFile` | `"@earth_relief_15s"` | GMT relief grid for `topography = true` |
+| `topographyMargin` | `0.05` | margin (degrees) around the grid limits for the topography |
 
 Fields of MuRAT 4.1 (as in the MATLAB 4.1 input files):
 
@@ -156,18 +164,25 @@ Fields of MuRAT 4.1 (as in the MATLAB 4.1 input files):
 ### Topography
 
 The vertical sections of all maps and ray figures can show the topography
-profile. Pass it to `run_murat` (or `murat_plot`), e.g. from
-GeophysicalModelGenerator over the grid limits:
+profile. Set `topography = true` in the input:
 
 ```julia
-using GeophysicalModelGenerator
-lonlim = sort([input.origin[2], input.ending[2]]) .+ [-0.05, 0.05]
-latlim = sort([input.origin[1], input.ending[1]]) .+ [-0.05, 0.05]
-Topo = import_topo(lon = lonlim, lat = latlim, file = "@earth_relief_15s")
-murat = run_murat(input; topo = Topo)
+using MuRAT, CairoMakie
+input = include("input_MSH.jl")
+input.topography = true            # or topography = true in the input file
+murat = run_murat(input)
 ```
 
-`import_topo` downloads the topography (an internet connection is needed).
+GeophysicalModelGenerator must be installed once
+(`using Pkg; Pkg.add("GeophysicalModelGenerator")`); the run then loads it by itself.
+If it is not installed, the run stops at the start with a message giving this command.
+The topography is downloaded once, at the start of the run, from the GMT data
+server (an internet connection is needed; tiles are cached), over the grid limits
+plus `topographyMargin` degrees (default 0.05), from the relief grid
+`topographyFile` (default `"@earth_relief_15s"`). `murat_plot(murat)` on a loaded
+run also follows `topography`. A topography of your own can be passed instead with
+the `topo` keyword of `run_murat` or `murat_plot`: the `GeoData` of
+`import_topo`, or `(lon, lat, elevation)` in degrees and km.
 
 ## Outputs
 
@@ -175,7 +190,9 @@ Inside the `label` folder:
 
 - `TXT/peakdelay_<f>_Hz.txt`, `TXT/Qc_<f>_Hz.txt`, `TXT/Q_<f>_Hz.txt`: same
   columns as MATLAB (model, hit count, checkerboard and spike input and output);
-- `Results/MuRAT_<f>_Hz.vts`: all models and tests for ParaView;
+- `Results/MuRAT_<f>_Hz.vts`: all models and tests for ParaView, on the nodes of the
+  inversion grid (not interpolated); with `paraviewInterpolation = true` also
+  `Results/MuRAT_<f>_Hz_interp.vts`, interpolated on a grid 5 times finer;
 - `Tests/LCurve/*.txt`: L-curve values (residual norm, solution norm,
   regularization parameter);
 - `Tests/DataHeaders.txt`: table of the SAC headers;
@@ -213,7 +230,7 @@ In Julia the results are in the same places as in the MATLAB structure
 - **LITHO1.0** velocity models are read with NCDatasets (`using NCDatasets` before
   the run); the profile matches MATLAB `Murat_readLithos1` to single precision.
 - **Kernels**: `kernelType = "differential"` is the MATLAB 4.0 and 4.1 computation; the
-  `"middle"` option has no MATLAB 4 counterpart. With `"differential"` only the
+  `"middle"` and `"average"` options have no MATLAB 4 counterpart. With `"differential"` only the
   two kernels needed are computed (no kernel figure inside the data loop).
 - **Random numbers**: the FISTA solver starts its step-size estimate from random
   numbers (seed 0, `murat_inversion(m; seed = 0)`), which cannot reproduce
@@ -257,7 +274,8 @@ Made with Makie; same content as MATLAB, different layout:
   fixed `divi = 5` and Gaussian smoothing). Hit maps and spikes are flat cells on
   the grid planes nearest to `sections`; kernel sections pass through the kernel
   maximum.
-- **Topography** profile on all vertical sections when `topo` is given.
+- **Topography** profile on all vertical sections with `topography = true` in the
+  input, or when `topo` is given.
 - **Hit map**: `hot` colour map saturated at 50 rays (as `Murat_hitmap.m`).
 - **Qc test**: only the measurements within mean ± 1 std, with their 500-point
   moving mean (MATLAB 4.0 and 4.1 plot all measurements and a Picard plot below).
@@ -336,7 +354,7 @@ complete Julia run with figures takes about 14 minutes with 6 threads.
 | `Murat_dataParallelized`, `Murat_data` | `murat_data` (data.jl) |
 | `Murat_envelope`, `Murat_location`, `Murat_picking`, `Murat_originTime`, `Murat_peakDelay(Check)`, `Murat_codaCheck`, `Murat_Qc`, `Murat_body` | `murat_envelope`, `murat_location`, `murat_picking`, `murat_origin_time`, `murat_peak_delay(_check)`, `murat_coda_check`, `murat_qc`, `murat_body` (measurements.jl) |
 | `Murat_rays`, `Murat_tracing`, `Murat_bending`, `Murat_traveling`, `Murat_velocity`, `Murat_veldicity`, `Murat_cornering`, `Murat_segments` | same names in snake_case (rays.jl) |
-| `Murat_kernels`, `Murat_paasschensFunction`, `Murat_codaMatrix` (`fixKernelLocal`) | `murat_kernels`, `paasschens`, `convolution_catalog`, `murat_coda_matrix_differential` (`fix_kernel!`), `murat_coda_matrix` for `kernelType = "middle"` (kernels.jl) |
+| `Murat_kernels`, `Murat_paasschensFunction`, `Murat_codaMatrix` (`fixKernelLocal`) | `murat_kernels`, `paasschens`, `convolution_catalog`, `murat_coda_matrix_differential` (`fix_kernel!`), `murat_coda_matrix` for `kernelType = "middle"`, `murat_coda_matrix_average` for `"average"` (kernels.jl) |
 | `Murat_selection`, `Murat_dataWarning`, `Murat_components`, `Murat_retainPeakDelay`, `Murat_retainQc`, `Murat_declustering` | same names in snake_case (selection.jl) |
 | `Murat_inversion`, `Murat_inversionQc`, `Murat_inversionQ`, `Murat_tikhonovQc/Q`, `Murat_tikhonov_nonneg_fista`, `Murat_gradientOperator`, `Murat_regulariser`, `Murat_printRegularisation`, `Murat_codaConstant`, `Murat_lsqlinQmean`, `Murat_smoothing`, `Murat_inputTesting`, `l_curve_tikh_svd` | `murat_inversion`, `murat_inversion_qc`, `murat_inversion_q`, `tikhonov_solve`, `tikhonov_nonneg_fista`, `murat_gradient_operator`, `murat_regulariser`, `murat_print_regularisation`, `murat_coda_constant`, `murat_lsqlin_qmean`, `murat_smoothing`, `murat_input_testing`, `l_curve_tikh_svd` (inversion.jl) |
 | `MuRAT.m`, `Murat_dampingRuns` | `run_murat`, `murat_damping_runs` (MuRAT.jl) |

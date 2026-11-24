@@ -476,13 +476,16 @@ panels (depth positive down) instead of interpolated 3D slices.
   the `GeoData` of GeophysicalModelGenerator `import_topo`, e.g.
   `import_topo(lon = [-116.6, -115.1], lat = [32.4, 33.6], file = "@earth_relief_15s")`
   (needs `using GeophysicalModelGenerator`), or `(lon, lat, elevation)` in
-  degrees and km (see `topo_grid`).
+  degrees and km (see `topo_grid`). Without it, `topography = true` in the input
+  downloads it (`murat_topography`; GeophysicalModelGenerator, if installed, is
+  loaded if needed).
 
 # Returns
 - `m`, unchanged.
 """
 function MuRAT.murat_plot(m::Murat; topo = nothing)
     s, g = m.input, m.grid
+    topo = MuRAT.input_topography(s, topo)
     cf = s.centralFrequency
     evst = m.rays.locationsDeg
     # Event/station table with altitudes in km: [evla evlo -evdp stla stlo stel]

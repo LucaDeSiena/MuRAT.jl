@@ -50,7 +50,19 @@ using Random
         for f in ("input_MSH.jl", "input_Toba.jl", "input_Romania.jl")
             input = include(joinpath(pkgdir(MuRAT), "examples", f))
             @test input isa MuratInput && input.inversionMethod == "Tikhonov"
+            @test input.topography == false
         end
+    end
+
+    @testset "topography option" begin
+        input = include(joinpath(pkgdir(MuRAT), "examples", "input_MSH.jl"))
+        mytopo = ([0.0, 1.0], [0.0, 1.0], zeros(2, 2))
+        @test MuRAT.input_topography(input, nothing) === nothing      # topography = false
+        input.topography = true
+        @test MuRAT.input_topography(input, mytopo) === mytopo         # topo keyword first
+        # GeophysicalModelGenerator is not installed in the test environment: a clear
+        # error with the command to install it
+        @test_throws "Pkg.add(\"GeophysicalModelGenerator\")" MuRAT.input_topography(input, nothing)
     end
 
     @testset "envelope smoothing time" begin
@@ -278,7 +290,11 @@ using Random
         for j in 1:2
             a = murat_coda_matrix(modvQc, K[:, j], r)
             ad = MuRAT.murat_coda_matrix_differential(modvQc, K[:, j], r, KE[:, j], rE)
-            for row in (a, ad)
+            # "average": one subwindow is the "middle" row; several give a valid row
+            a1 = MuRAT.murat_coda_matrix_average(modvQc, [(K, r)], j)
+            a2 = MuRAT.murat_coda_matrix_average(modvQc, [(K, r), (KE, rE)], j)
+            @test a1 ≈ a
+            for row in (a, ad, a2)
                 @test length(row) == size(modv, 1) && all(>=(0), row) && sum(row) ≈ 1
             end
         end
@@ -461,6 +477,24 @@ using Random
         Qm = [fill(0.01, 5); fill(0.012, 5); 0.5; -0.01; 0.011]
         RZZ = [fill(10.0, 11); 10; 1000]
         @test MuRAT.murat_retain_qc(0.006, Qm, RZZ, "Linearized") == [trues(10); 0; 0; 0]
+        # Defaults (mean, 2 std, no ray-length cut) are the MATLAB selection
+        @test MuRAT.murat_retain_qc(0.006, Qm, RZZ, "Linearized"; centre = "mean", nStd = 2,
+                                    rayLength = fill(5000.0, 13), minRayLength = 0) ==
+              [trues(10); 0; 0; 0]
+        # "median": median ± n·1.4826 MAD, symmetric (a low outlier also goes)
+        Qmm = [0.010, 0.011, 0.012, 0.010, 0.011, 0.012, 0.010, 0.011, 0.001, 0.5]
+        RZm = fill(10.0, 10)
+        @test MuRAT.murat_retain_qc(0.006, Qmm, RZm, "Linearized"; centre = "median") ==
+              [trues(8); 0; 0]
+        @test MuRAT.murat_retain_qc(0.006, Qmm, RZm, "Linearized"; centre = "mean") ==
+              [trues(9); 0]
+        @test_throws ErrorException MuRAT.murat_retain_qc(0.006, Qmm, RZm, "Linearized"; centre = "mode")
+        # Minimum ray length (km; rayLength in m), for both measurement methods
+        len = [fill(20e3, 8); 5e3; 5e3]
+        @test MuRAT.murat_retain_qc(0.006, Qmm, RZm, "Linearized"; centre = "median",
+                                    rayLength = len, minRayLength = 10) == [trues(8); 0; 0]
+        @test MuRAT.murat_retain_qc(0.006, Qmm, fill(0.001, 10), "NonLinear";
+                                    rayLength = len, minRayLength = 10) == [trues(8); 0; 0]
 
         # Declustering keeps, per station and cell, the smallest uncertainty; a repeated
         # location (rows 1 and 2) uses the first recording's uncertainty and index
@@ -656,6 +690,13 @@ using Random
             @test isfile(joinpath("MSH", "Tests", "LCurve", "L-curve_Q_Checkerboard_3_Hz.txt"))
             @test length(m.Qc.lcurves) == 24 && haskey(m.Qc.lcurves, "Qc_Spike_18_Hz")
             @test isfile(joinpath("MSH", "Results", "MuRAT_3_Hz.vts"))
+            @test !isfile(joinpath("MSH", "Results", "MuRAT_3_Hz_interp.vts"))
+            # paraviewInterpolation = true: interpolated copies on a grid 5 times finer
+            m.input.paraviewInterpolation = true
+            vts = murat_paraview(m)
+            @test length(vts) == 8 && all(isfile, vts)
+            @test isfile(joinpath("MSH", "Results", "MuRAT_3_Hz_interp.vts"))
+            m.input.paraviewInterpolation = false
             @test isfile(joinpath("MSH", "temp", "Murat_inverse.jld2"))
             @test murat_load(joinpath("MSH", "temp", "Murat_inverse.jld2")).Qc.modvQc == m.Qc.modvQc
 

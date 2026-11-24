@@ -109,4 +109,7 @@ MuratInput(
     PlotCheckers           = 1,
     PlotSpikes             = 1,
     PlotParameters         = 1,
+    # Topography on the vertical sections of the figures (downloaded from the GMT
+    # server; needs GeophysicalModelGenerator installed: Pkg.add("GeophysicalModelGenerator"))
+    topography             = false,
 )

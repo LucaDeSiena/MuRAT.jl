@@ -58,8 +58,12 @@ to_xyz_array(v, nx, ny, nz) = permutedims(reshape(v, nz, ny, nx), (3, 2, 1))
     murat_paraview(m::Murat)
 
 Writes one ParaView structured grid (`.vts`) per frequency in
-`<label>/Results`, with all models and synthetic tests (coordinates: lon,
-lat, altitude in km).
+`<label>/Results`, with all models and synthetic tests on the nodes of the
+inversion grid (coordinates: lon, lat, altitude in km). With
+`input.paraviewInterpolation = true`, also writes `MuRAT_<f>_Hz_interp.vts`: the
+models and tests trilinearly interpolated on a grid 5 times finer, as the
+interpolated maps of the MATLAB files (`divi = 5`; the hit count is left out: it is
+not interpolated).
 No MATLAB counterpart (Julia addition; MATLAB saves `.mat` files of the maps in
 `Murat_plot.m`).
 
@@ -69,7 +73,7 @@ No MATLAB counterpart (Julia addition; MATLAB saves `.mat` files of the maps in
 
 # Returns
 - vector of the written file paths (`<label>/Results/MuRAT_<f>_Hz.vts`, `.` in the
-  frequency replaced by `_`).
+  frequency replaced by `_`, and the `_interp.vts` files).
 """
 function murat_paraview(m::Murat)
     g = m.grid
@@ -98,6 +102,35 @@ function murat_paraview(m::Murat)
             end
         end
         push!(files, name * ".vts")
+    end
+
+    # Interpolated copies on a finer grid (trilinear, as the figures' sections)
+    if m.input.paraviewInterpolation
+        fi = 5    # refinement factor, as `divi` of the MATLAB files
+        refine(c) = collect(range(c[1], c[end], length = (length(c) - 1) * fi + 1))
+        xr, yr, zr = refine(g.x), refine(g.y), refine(g.z)
+        Xr = [xr[i] for i in eachindex(xr), j in eachindex(yr), k in eachindex(zr)]
+        Yr = [yr[j] for i in eachindex(xr), j in eachindex(yr), k in eachindex(zr)]
+        Zr = [zr[k] / 1000 for i in eachindex(xr), j in eachindex(yr), k in eachindex(zr)]
+        # List column -> values on the fine grid (interp3_linear wants [y, x, z])
+        function fine(v)
+            V = permutedims(to_xyz_array(v, nx, ny, nz), (2, 1, 3))
+            return [interp3_linear(g.x, g.y, g.z, V, xi, yj, zk) for xi in xr, yj in yr, zk in zr]
+        end
+        for (k, f) in enumerate(m.input.centralFrequency)
+            name = outdir(m, "Results", "MuRAT_$(replace(string(fmt_g(f)), "." => "_"))_Hz_interp")
+            vtk_grid(name, Xr, Yr, Zr) do vtk
+                pd, qc, q = m.PD.modvPeakDelay[:, :, k], m.Qc.modvQc[:, :, k], m.Q.modvQ[:, :, k]
+                vtk["PeakDelay"] = fine(pd[:, 4])
+                vtk["Qc"] = fine(qc[:, 4])
+                vtk["Q"] = fine(q[:, 4])
+                for (c, n) in ((6, "CheckIn"), (7, "CheckOut"), (8, "SpikeIn"), (9, "SpikeOut"))
+                    vtk["Qc_$n"] = fine(qc[:, c])
+                    vtk["Q_$n"] = fine(q[:, c])
+                end
+            end
+            push!(files, name * ".vts")
+        end
     end
     return files
 end
