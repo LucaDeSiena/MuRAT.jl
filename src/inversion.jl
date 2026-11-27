@@ -461,16 +461,21 @@ function murat_coda_constant(cf, l, Qc, tCm, te, D, v, tl)
     FT = float(promote_type(typeof(cf), eltype(l), eltype(Qc), eltype(tCm), eltype(te), typeof(D),
                             typeof(v), typeof(tl)))
     nT = 51
-    logF(t) = -FT(1.5) .* log.(t) .- l .^ 2 ./ (4 .* D .* t) .- FT(2π) * cf .* Qc .* t
-    tj(j) = tCm .+ (te .- tCm) .* (j - 1) ./ (nT - 1)
-    # Log of the trapezoidal mean of exp(logF) over the window: log-sum-exp
-    Xmax = fill(FT(-Inf), length(l))
-    for j in 1:nT
-        Xmax .= max.(Xmax, logF(tj(j)))
+    # logF of ray i at the j-th time sample of its window
+    function logF(i, j)
+        t = tCm[i] + (te[i] - tCm[i]) * (j - 1) / (nT - 1)
+        return -FT(1.5) * log(t) - l[i]^2 / (4 * D * t) - FT(2π) * cf * Qc[i] * t
     end
+    # Log of the trapezoidal mean of exp(logF) over the window: log-sum-exp, ray by ray
+    Xmax = fill(FT(-Inf), length(l))
     S = zeros(FT, length(l))
-    for j in 1:nT
-        S .+= (j == 1 || j == nT ? FT(0.5) : one(FT)) .* exp.(logF(tj(j)) .- Xmax)
+    for i in eachindex(l)
+        for j in 1:nT
+            Xmax[i] = max(Xmax[i], logF(i, j))
+        end
+        for j in 1:nT
+            S[i] += (j == 1 || j == nT ? FT(0.5) : one(FT)) * exp(logF(i, j) - Xmax[i])
+        end
     end
     logA = Xmax .+ log.(S) .- log(FT(nT - 1))
     cCoda = (FT(1.5) * log(4FT(π) * D) .- logA .- log(4FT(π) * v * tl)) ./ (2FT(π) * cf)
@@ -541,9 +546,12 @@ function murat_lsqlin_qmean(cf, l, time0, rapsp, Qc, tCm, te, v, tl, Dfix = noth
     if Dfix !== nothing
         mDest = Dfix
     else
-        # Grid search over log10(D), then local refinement
+        # Grid search over log10(D) (grid points evaluated on threads), then local refinement
         logDs = FT.(range(-3, 3, length = 241))
-        misfit = [codaFit(FT(10)^x) for x in logDs]
+        misfit = similar(data, length(logDs))
+        Threads.@threads for n in eachindex(logDs)
+            misfit[n] = codaFit(FT(10)^logDs[n])
+        end
         all(isinf, misfit) &&
             error("The coda constant is undefined for some rays for all diffusion constants at $cf Hz.")
         # First minimum, as MATLAB min

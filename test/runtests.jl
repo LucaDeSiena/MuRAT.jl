@@ -484,6 +484,49 @@ using Random
         loc = [0.5 0.5 5000 0.2 0.2 0; 0.5 0.5 5000 0.2 0.2 0; 0.5 0.5 5000 0.3 0.3 0; 0.6 0.6 5000 0.2 0.2 0]
         @test MuRAT.murat_declustering([0, 0, 0], [1, 1, -10000], [0, 1], [0, 1], [0, -10000], "NonLinear",
                                        [0.5, 0.1, 0.2, 0.3], loc, 1) == [0, 0, 1, 1]
+        # Events binned once per cell give the same result as the brute-force search over
+        # all refined cells (the former code), with events exactly on cell boundaries
+        # (in no cell) and outside the grid
+        function declustering_bruteforce(origin, ending, x, y, z, uncertainty, locationsDeg, factor)
+            lat_grid = collect(range(origin[2], ending[2], length = length(y) * factor))
+            lon_grid = collect(range(origin[1], ending[1], length = length(x) * factor))
+            z_grid = -collect(range(origin[3], ending[3], length = length(z) * factor))
+            loc, idx = MuRAT.unique_rows_stable(locationsDeg)
+            indKeep = falses(length(uncertainty))
+            kept = zeros(0, 8)
+            for i in 1:length(lon_grid)-1, j in 1:length(lat_grid)-1, k in 1:length(z_grid)-1
+                f = @views findall((loc[:, 1] .> lon_grid[i]) .& (loc[:, 1] .< lon_grid[i+1]) .&
+                                   (loc[:, 2] .> lat_grid[j]) .& (loc[:, 2] .< lat_grid[j+1]) .&
+                                   (loc[:, 3] .> z_grid[k]) .& (loc[:, 3] .< z_grid[k+1]))
+                isempty(f) && continue
+                orig = idx[f]
+                ev = hcat(loc[f, :], 1 ./ uncertainty[orig], orig)
+                d, _ = MuRAT.sortrows_matlab(ev, [4, 7])
+                kept = vcat(kept, d[MuRAT.unique_last_indices(d[:, 4]), :])
+            end
+            isempty(kept) && return indKeep
+            indKeep[Int.(MuRAT.sortrows_matlab(kept, [8])[1][:, 8])] .= true
+            return indKeep
+        end
+        origin, ending = [46.0, -122.5, 2000], [46.4, -122.0, -8000]
+        lon_grid = collect(range(origin[1], ending[1], length = 3 * 2))
+        lat_grid = collect(range(origin[2], ending[2], length = 4 * 2))
+        z_grid = -collect(range(origin[3], ending[3], length = 3 * 2))
+        rngd = Random.MersenneTwister(3)
+        n = 400
+        ev = hcat(origin[1] .+ (ending[1] - origin[1]) .* (1.2 .* rand(rngd, n) .- 0.1),
+                  origin[2] .+ (ending[2] - origin[2]) .* (1.2 .* rand(rngd, n) .- 0.1),
+                  -origin[3] .+ (origin[3] - ending[3]) .* (1.2 .* rand(rngd, n) .- 0.1))
+        ev[1:40, 1] .= rand(rngd, lon_grid, 40)     # on boundaries (incl. the grid edges)
+        ev[41:80, 2] .= rand(rngd, lat_grid, 40)
+        ev[81:120, 3] .= rand(rngd, z_grid, 40)
+        ev = ev[rand(rngd, 1:n, 2n), :]              # repeated events
+        sta = [46.1 -122.1 100; 46.2 -122.3 200; 46.3 -122.2 300][rand(rngd, 1:3, 2n), :]
+        locs = hcat(ev, sta)
+        unc = rand(rngd, 2n)
+        keep = MuRAT.murat_declustering(origin, ending, 1:3, 1:4, 1:3, "NonLinear", unc, locs, 2)
+        @test keep == declustering_bruteforce(origin, ending, 1:3, 1:4, 1:3, unc, locs, 2)
+        @test 0 < count(keep) < 2n
 
         # Peak delay: robust line in log-log, the outlier and invalid data are not kept
         n = 20
