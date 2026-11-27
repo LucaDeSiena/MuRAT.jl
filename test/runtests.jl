@@ -489,9 +489,9 @@ using Random
         RZZ = [0.001, 0.01, 0.001, 0.002, 0.001, NaN]
         @test MuRAT.murat_retain_qc(0.006, Qm, RZZ, "NonLinear") == [1, 0, 0, 1, 0, 0]
         @test MuRAT.murat_retain_qc(0, Qm, RZZ, "NonLinear") == [1, 0, 0, 1, 0, 0]
-        # "Linearized": RZZ < 1/fT and Qc below mean + 2 std (the 0.5 outlier goes)
+        # "Linearized": |R| > fT and Qc below mean + 2 std (the 0.5 outlier goes)
         Qm = [fill(0.01, 5); fill(0.012, 5); 0.5; -0.01; 0.011]
-        RZZ = [fill(10.0, 11); 10; 1000]
+        RZZ = [fill(0.9, 11); 0.9; 0.001]
         @test MuRAT.murat_retain_qc(0.006, Qm, RZZ, "Linearized") == [trues(10); 0; 0; 0]
         # Defaults (mean, 2 std, no ray-length cut) are the MATLAB selection
         @test MuRAT.murat_retain_qc(0.006, Qm, RZZ, "Linearized"; centre = "mean", nStd = 2,
@@ -499,7 +499,7 @@ using Random
               [trues(10); 0; 0; 0]
         # "median": median ± n·1.4826 MAD, symmetric (a low outlier also goes)
         Qmm = [0.010, 0.011, 0.012, 0.010, 0.011, 0.012, 0.010, 0.011, 0.001, 0.5]
-        RZm = fill(10.0, 10)
+        RZm = fill(0.9, 10)
         @test MuRAT.murat_retain_qc(0.006, Qmm, RZm, "Linearized"; centre = "median") ==
               [trues(8); 0; 0]
         @test MuRAT.murat_retain_qc(0.006, Qmm, RZm, "Linearized"; centre = "mean") ==
@@ -512,12 +512,12 @@ using Random
         @test MuRAT.murat_retain_qc(0.006, Qmm, fill(0.001, 10), "NonLinear";
                                     rayLength = len, minRayLength = 10) == [trues(8); 0; 0]
 
-        # Declustering keeps, per station and cell, the smallest uncertainty; a repeated
+        # Declustering keeps, per station and cell, the highest quality; a repeated
         # location (rows 1 and 2) uses the first recording's uncertainty and index
         # (MuRAT 4.1; 4.0 indexed the uncertainties by the reduced list: [0, 1, 1, 0])
         loc = [0.5 0.5 5000 0.2 0.2 0; 0.5 0.5 5000 0.2 0.2 0; 0.5 0.5 5000 0.3 0.3 0; 0.6 0.6 5000 0.2 0.2 0]
-        @test MuRAT.murat_declustering([0, 0, 0], [1, 1, -10000], [0, 1], [0, 1], [0, -10000], "NonLinear",
-                                       [0.5, 0.1, 0.2, 0.3], loc, 1) == [0, 0, 1, 1]
+        @test MuRAT.murat_declustering([0, 0, 0], [1, 1, -10000], [0, 1], [0, 1], [0, -10000],
+                                       1 ./ [0.5, 0.1, 0.2, 0.3], loc, 1) == [0, 0, 1, 1]
         # Events binned once per cell give the same result as the brute-force search over
         # all refined cells (the former code), with events exactly on cell boundaries
         # (in no cell) and outside the grid
@@ -558,7 +558,7 @@ using Random
         sta = [46.1 -122.1 100; 46.2 -122.3 200; 46.3 -122.2 300][rand(rngd, 1:3, 2n), :]
         locs = hcat(ev, sta)
         unc = rand(rngd, 2n)
-        keep = MuRAT.murat_declustering(origin, ending, 1:3, 1:4, 1:3, "NonLinear", unc, locs, 2)
+        keep = MuRAT.murat_declustering(origin, ending, 1:3, 1:4, 1:3, 1 ./ unc, locs, 2)
         @test keep == declustering_bruteforce(origin, ending, 1:3, 1:4, 1:3, unc, locs, 2)
         @test 0 < count(keep) < 2n
 
@@ -574,6 +574,72 @@ using Random
         @test isapprox(pab, [0.5, 0.1], atol = 0.02)
         @test lpdelta ≈ lpd .- (pab[1] .* tp .+ pab[2])
         @test findall(.!keep) == [3, 7] && cross == keep
+    end
+
+    @testset "Qc weights and Peak coda windows (MuRAT 4.1.1)" begin
+        # Weights: |R|² for "Linearized", 1/σ² for "NonLinear", 0 for invalid values
+        @test MuRAT.murat_weight_qc([0.9, 0.5, 0.0, NaN], "Linearized") ≈ [0.81, 0.25, 0, 0]
+        w = MuRAT.murat_weight_qc([1e-3, 2e-3, 0.0], "NonLinear")
+        @test w ≈ [1e6, 2.5e5, 0] && w[1] > w[2]
+        @test_throws ErrorException MuRAT.murat_weight_qc([0.1], "Other")
+        # "Linearized" selection keeps the good fits (|R| above fT)
+        @test MuRAT.murat_retain_qc(0.5, [0.0040, 0.0041, 0.0039, 0.0040, 0.0041],
+                                    [0.95, 0.9, 0.8, 0.2, 0.1], "Linearized") == [1, 1, 1, 0, 0]
+        # "NonLinear" warning flags the uncertainties murat_retain_qc discards
+        nl = redirect_stdout(devnull) do
+            MuRAT.murat_data_warning(["a", "b", "c"], 0, 10, 0.1, 6e-3, fill(1.0, 3, 1),
+                                     fill(0.004, 3, 1), reshape([1e-4, 5e-3, 1e-2], 3, 1),
+                                     fill(10.0, 3, 1), fill(10.0, 3, 1), 1, 0, "NonLinear")
+        end
+        @test nl[3][1] == ["c"]
+        # Declustering keeps the highest quality of two pairs in the same cell
+        loc2 = [0.5 0.5 5000 0.2 0.2 0; 0.5 0.6 5000 0.2 0.2 0]
+        @test MuRAT.murat_declustering([0, 0, 0], [1, 1, -10000], [0, 1], [0, 1], [0, -10000],
+                                       [0.2, 0.9], loc2, 1) == [0, 1]
+        # A poor "NonLinear" fit (large σ) barely moves the Qc model
+        rngw = Random.MersenneTwister(3)
+        A = rand(rngw, 80, 20) .* (rand(rngw, 80, 20) .< 0.4)
+        A[vec(sum(A, dims = 2)) .== 0, 1] .= 1
+        A = A ./ sum(A, dims = 2)
+        mt = fill(0.005, 20)
+        Qm = A * mt
+        sig = fill(1e-4, 80)
+        Qm[1], sig[1] = 0.05, 1e-2
+        sol = redirect_stdout(devnull) do
+            MuRAT.murat_inversion_qc(A, Qm, "Tikhonov", 5000, MuRAT.murat_weight_qc(sig, "NonLinear"),
+                                     nothing, 0.01, nothing; rng = Random.MersenneTwister(1))[1]
+        end
+        @test maximum(abs.(sol .- mt)) / 0.005 < 0.1
+
+        # "Peak": each frequency uses its own coda window
+        srate = 100
+        tt = collect((1:6000) ./ srate)
+        cf, iq = [2.0, 8.0], [0.004, 0.002]
+        env(f, q) = tt .^ -1.5 .* exp.(-2π .* f .* tt .* q)
+        sp = hcat(env(cf[1], iq[1]), env(cf[2], iq[2]))
+        # before 24 s frequency 2 decays ten times faster: the window of frequency 1
+        # (10-20 s) would give a wrong value
+        early = 1:24srate
+        fast = env(cf[2], 10iq[2])
+        sp[early, 2] .= fast[early] .* (sp[24srate, 2] / fast[24srate])
+        tC = [10.0, 25.0]
+        cS = floor.(Int, tC .* srate .- 1)
+        cE = cS .+ (10srate - 1)
+        q, _ = MuRAT.murat_qc(cf, sp, cS, cE, tC, srate, "Linearized")
+        @test q ≈ iq rtol = 1e-2
+        # A scalar window gives the same values as that window repeated
+        q1, _ = MuRAT.murat_qc(cf, sp, cS[2], cE[2], tC[2], srate, "Linearized")
+        q2, _ = MuRAT.murat_qc(cf, sp, [cS[2], cS[2]], [cE[2], cE[2]], [tC[2], tC[2]], srate, "Linearized")
+        @test q1 == q2
+        # Coda energies in each frequency's window
+        spb = ones(3000, 2)
+        spb[1001:2000, 1] .= 4
+        spb[2001:3000, 2] .= 9
+        rBC, _ = MuRAT.murat_body(1, 0.1, 100, spb, 100, [1001, 2001], [2000, 3000])
+        @test rBC ≈ [1 / 4, 1 / 9] rtol = 0.02
+        # Kernels take one lapse time at a time
+        @test_throws ErrorException MuRAT.murat_kernels([10.0, 20.0], [0, 0, -5000], [1000, 0, 0],
+                                                         [0 0 0; 1000 1000 -1000], 3.0, 1, [0.5], [0.02], "Peak")
     end
 
     @testset "element types" begin
@@ -695,10 +761,9 @@ using Random
             input = include(joinpath(pkgdir(MuRAT), "examples", "input_MSH.jl"))
             # The example data have no origin and S times (expected warnings)
             warnings = ((:warn, "Missing origin times."), (:warn, "Missing S-wave times."))
-            # FISTA reaches MaximumIterations (2000) in the 12 Qc inversions (data,
-            # checkerboard, spike at 4 frequencies) with the MuRAT 4.1 weights
-            fista = fill((:warn, r"maximum of 2000 iterations"), 12)
-            m = @test_logs warnings... fista... redirect_stdout(() -> run_murat(input; plots = false), devnull)
+            # With the MuRAT 4.1.1 Qc weights FISTA converges before MaximumIterations
+            # (4.1.0 weights: 12 iteration-limit warnings)
+            m = @test_logs warnings... redirect_stdout(() -> run_murat(input; plots = false), devnull)
             sumk(M) = [sum(M[:, k]) for k in 1:4]
             col(M, c, f) = [f(M[:, c, k]) for k in 1:4]
             # Largest elementwise relative difference from the reference values
@@ -707,41 +772,44 @@ using Random
             # Data stage
             @test length(m.grid.listSac) == 448
             @test sumk(m.PD.retainPeakDelay) == [416, 402, 410, 420]
-            @test sumk(m.Qc.retainQc) == [145, 247, 228, 234]
+            # MuRAT 4.1.1: declustering no longer prefers failed NonLinear fits (σ = 0); same
+            # counts as MATLAB 4.1.1 (4.1.0: [145, 247, 228, 234])
+            @test sumk(m.Qc.retainQc) == [162, 264, 248, 255]
             @test sumk(m.Q.retainQ) == [143, 202, 242, 238]
             @test sumk(m.PD.raysPeakDelay) == [169, 168, 167, 165]
-            @test sumk(m.Qc.raysQc) == [506, 562, 578, 587]
+            @test sumk(m.Qc.raysQc) == [507, 562, 578, 587]
             @test sumk(m.Q.raysQ) == [139, 159, 165, 166]
             @test size(m.Qc.modvQc) == size(m.Q.modvQ) == (720, 9, 4)
             @test size(m.PD.modvPeakDelay) == (720, 5, 4)
             @test relerr([sum(m.Qc.inverseQc[m.Qc.retainQc[:, k], k]) for k in 1:4],
-                         [1.35968, 1.06533, 0.32509, 0.20108]) < 1e-6
+                         [1.52718, 1.11913, 0.35946, 0.21867]) < 1e-6
             @test sum(m.rays.totalLengthRay) ≈ 7.3918258021e6 rtol = 1e-6
             @test sum(m.PD.inversionMatrixPeakDelay) ≈ 7391.8258021 rtol = 1e-6
             @test relerr(m.PD.fitrobust, [0.3208804066 0.5927370014 0.6183381918 0.6384875599;
                                           0.3269452372 0.09979159832 0.06098681161 0.03825904072]) < 1e-6
 
-            # Inversions
-            @test relerr(col(m.Qc.modvQc, 4, sum), [1.305655834, 0.5233177057, 0.4931604237, 0.4463048146]) < 1e-4
-            @test relerr(col(m.Qc.modvQc, 4, norm), [0.100165496, 0.04618515195, 0.02325580855, 0.01937129298]) < 1e-4
-            @test relerr(col(m.Q.modvQ, 4, sum), [5.008465463, 2.431912258, 0.9971703153, 0.8214902127]) < 1e-4
-            @test relerr(col(m.Q.modvQ, 4, norm), [0.864842335, 0.3677722604, 0.1294747856, 0.098545832]) < 1e-4
+            # Inversions (Qc model sums agree with MATLAB 4.1.1 within 2.4e-4 at 3 Hz and 1e-7
+            # at 6-18 Hz: 0.5909364596, 0.5291500618, 0.3140254682, 0.1298736112)
+            @test relerr(col(m.Qc.modvQc, 4, sum), [0.5907933481, 0.5291509013, 0.3140254658, 0.129873618]) < 1e-4
+            @test relerr(col(m.Qc.modvQc, 4, norm), [0.09687998263, 0.07030680618, 0.04611528951, 0.01339459081]) < 1e-4
+            @test relerr(col(m.Q.modvQ, 4, sum), [4.993282343, 2.446509822, 0.9945539997, 0.8232204922]) < 1e-4
+            @test relerr(col(m.Q.modvQ, 4, norm), [0.8636852804, 0.364486798, 0.1288992602, 0.09897252232]) < 1e-4
             @test relerr(col(m.PD.modvPeakDelay, 4, sum), [1.650676756, 0.08008874139, -0.6808983896, -13.55687695]) < 1e-4
             @test relerr(col(m.PD.modvPeakDelay, 4, norm), [0.8606954211, 0.6005918641, 0.5232081821, 2.332801464]) < 1e-4
-            @test relerr(m.Qc.residualRedQc, [0.4662751311, 0.3071620966, 0.5724284881, 0.6768441778]) < 1e-4
-            @test relerr(m.Q.residualRedQ, [0.5540450585, 0.6952404816, 0.7356146794, 0.6985241536]) < 1e-4
+            @test relerr(m.Qc.residualRedQc, [0.002509629979, 0.008792330295, 0.00173851556, 0.003847100977]) < 1e-4
+            @test relerr(m.Q.residualRedQ, [0.5537362249, 0.702278633, 0.7473196243, 0.7150268443]) < 1e-4
             # Coda normalization: theoretical diffusion constant (diffusionConstant =
             # "Theoretical"), average Q⁻¹ for every frequency (MuRAT 4.1)
             @test m.Q.estimatedDiffusion ≈ 2.5 ./ 3 ./ [0.12, 0.12, 0.1, 0.1] ./ [0.8, 0.6, 0.4, 0.2]
             @test size(m.Q.averageQ) == (2, 2, 4)
-            @test relerr(m.Q.averageQ[2, 1, :], [0.03140665329, 0.01152422581, 0.004207288082, 0.003642508707]) < 1e-6
-            @test relerr(m.Q.codaConstants[2, :], [0.6355132749, 0.3124475733, 0.1538193118, 0.1096415143]) < 1e-6
+            @test relerr(m.Q.averageQ[2, 1, :], [0.03144987028, 0.01144261419, 0.00420972948, 0.003638485095]) < 1e-6
+            @test relerr(m.Q.codaConstants[2, :], [0.6322019637, 0.3113702711, 0.1538291319, 0.1096169382]) < 1e-6
             # Checkerboard outputs at 12 Hz depend on the FISTA step size, i.e. on the
             # randn stream, which differs between Julia 1.10 and 1.11+ (up to 6e-4)
-            @test relerr(col(m.Qc.modvQc, 7, sum), [2.454344136, 1.396742116, 1.15520827, 0.636626406]) < 2e-3
-            @test relerr(col(m.Qc.modvQc, 7, norm), [0.1651061696, 0.09115471964, 0.04968935036, 0.02639776702]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, sum), [2.603757723, 1.534150159, 1.14228689, 0.6046779148]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, norm), [0.1882682577, 0.1042406336, 0.05410811635, 0.02702075337]) < 2e-3
+            @test relerr(col(m.Qc.modvQc, 7, sum), [0.57022208, 0.371795746, 0.1932173174, 0.1126699752]) < 2e-3
+            @test relerr(col(m.Qc.modvQc, 7, norm), [0.08602181927, 0.04762640071, 0.02570817275, 0.01124510537]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, sum), [1.492967435, 0.9610002145, 0.5262915632, 0.2150793675]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, norm), [0.1556572895, 0.08844724183, 0.04810032766, 0.01808047608]) < 2e-3
 
             # Output files; the saved inverse run loads back
             @test isfile(joinpath("MSH", "TXT", "Qc_3_Hz.txt"))

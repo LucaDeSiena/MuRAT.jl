@@ -1,8 +1,8 @@
 # MuRAT.jl
 
 Julia implementation of **MuRAT 4.1** (Multi-Resolution seismic Attenuation
-Tomography, MATLAB, https://github.com/LucaDeSiena/MuRAT, release 4.1.0 of
-2026-11-18): peak-delay, coda attenuation (Qc) and coda-normalization (Q)
+Tomography, MATLAB, https://github.com/LucaDeSiena/MuRAT, release 4.1.1 of
+2026-11-27): peak-delay, coda attenuation (Qc) and coda-normalization (Q)
 tomography from SAC data.
 
 The code follows the MATLAB functions step by step, uses the same input fields,
@@ -224,9 +224,6 @@ In Julia the results are in the same places as in the MATLAB structure
   first-difference smoothing) is implemented, the method of the three MuRAT 4.1
   examples. `"Particle"`, `"Annealing"` and `"Global"` (MATLAB Global Optimization
   Toolbox) stop with an error.
-- **Lapse-time method `"Peak"`**: the kernels use the mean of the per-frequency lapse
-  times, as MuRAT 4.0. MuRAT 4.1 removed this average, but its `Murat_kernels` then
-  uses the vector of lapse times where a scalar is needed; this change is not ported.
 - **LITHO1.0** velocity models are read with NCDatasets (`using NCDatasets` before
   the run); the profile matches MATLAB `Murat_readLithos1` to single precision.
 - **Kernels**: `kernelType = "differential"` is the MATLAB 4.0 and 4.1 computation; the
@@ -298,14 +295,20 @@ containing their midpoint, and only ray points with positive x and y are used);
 the units of the second branch of `Murat_traveling`; the L-curve without the
 residual outside the range of the matrix (MATLAB passes the full `U` of the
 SVD); the declustering grid (latitude and longitude steps follow the original code); only
-the first column of the first Paasschens sample is corrected; the `"Linearized"` Qc
-uncertainty is stored as the correlation coefficient `|R|` (MuRAT 4.1; 4.0 stored
-`1/|R|`) and the Qc inversion is weighted by its square, while `Murat_retainQc`,
-`Murat_dataWarning` and `Murat_declustering` still treat it as `1/|R|` (as MATLAB
-4.1: with `fitTresholdLinear ≤ 1` no `"Linearized"` measurement is rejected for its
-correlation, and declustering keeps the pair with the smallest |R|); for
-`"NonLinear"` the uncertainty is unchanged but the weights are now its square
-instead of its inverse square.
+the first column of the first Paasschens sample is corrected.
+
+**Qc weights and `"Peak"` windows (MuRAT 4.1.1).** `murat_qc` stores the correlation
+coefficient `|R|` for `"Linearized"` and the misfit uncertainty σ for `"NonLinear"`.
+`murat_weight_qc` turns them into weights, |R|² and 1/σ² (the MuRAT 4.0 weights),
+used by the Qc inversion, the weighted average Qc and the Qc declustering, which
+keeps the pair with the highest weight. `"Linearized"` measurements are kept when
+|R| > `fitTresholdLinear`. MATLAB 4.1.0 weighted `"NonLinear"` data by σ² (the worst
+fits had the largest weight), rejected no `"Linearized"` measurement for its
+correlation, and declustered `"Linearized"` data on the smallest |R|; 4.1.1 fixed
+these, as here. With `lapseTimeMethod = "Peak"` each frequency uses its own coda
+window for the kernels, the Qc measurement and the coda energies (MuRAT 4.1.1;
+4.0 averaged the lapse times for the kernels and used the first frequency's
+window for Qc).
 
 Also kept from MATLAB: the Q checkerboard output (column 7 of `modvQ`) keeps the Qc
 checkerboard output in cells not crossed by Q rays (MATLAB copies columns 6-8), and
@@ -321,7 +324,10 @@ were ported from the MATLAB 4.1.0 code and checked with Julia versions of the MA
 tests (`Tests/TestRelativeDamping.m`, `Tests/TestTikhonovSmoothing.m`) and unit tests
 of the new functions, but not compared with MATLAB 4.1 runs. The data stage of 4.1
 differs from 4.0 only where 4.1 changed it (declustering of repeated locations, the
-`"Linearized"` Qc uncertainty and the coda window for `"Travel"`).
+`"Linearized"` Qc uncertainty and the coda window for `"Travel"`). The 4.1.1 fixes
+(Qc weights and selection, `"Peak"` windows) were ported from the MATLAB 4.1.1 code
+with the same unit tests as MATLAB `Tests/TestQcWeights.m` and
+`Tests/TestPeakLapseTime.m`.
 
 MuRAT.jl was compared with MATLAB MuRAT 4.0 (R2025b) on the three test data sets
 distributed with MuRAT (`sac_MSH`, `sac_Toba`, `sac_Romania`, with the input

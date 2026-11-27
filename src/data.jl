@@ -123,48 +123,54 @@ function murat_data(m::Murat)
                 raysPlot[:, :, i] .= rplot
             end
 
-            # Coda window; with lapseTimeMethod "Peak" tC is per frequency, and the first
-            # value gives the window samples and the lapse time used for Qc
+            # Coda window; with lapseTimeMethod "Peak" tC, cStart and cEnd are per
+            # frequency, and each frequency uses its own window (MuRAT 4.1.1)
             tC, cStart, cEnd = murat_coda_check(originTime, pktime, srate, s.startLapseTime,
                                                 s.codaWindow, t, pd, s.lapseTimeMethod)
-            cStart, cEnd, tC1 = first(cStart), first(cEnd), first(tC)
             locationM[i, :] .= locM
             theoreticalTime[i] = theo
             tCoda[i, :] .= tC
 
             # Reject the trace if the coda window is cut by the end of the trace or the
             # pick-origin travel time is outside [mintravel, maxtravel] (s)
-            if (cEnd - cStart) < s.codaWindow * srate - 2 ||
+            if mean(cEnd .- cStart) < s.codaWindow * srate - 2 ||
                (pktime - originTime) > s.maxtravel || (pktime - originTime) < s.mintravel
                 rejected[i] = true
             else
-                Qc, unc = murat_qc(cf, sp, cStart, cEnd, tC1, srate, s.QcMeasurement)
+                Qc, unc = murat_qc(cf, sp, cStart, cEnd, tC, srate, s.QcMeasurement)
                 if doRays
                     kern(T) = kernels_with_axes(T, locM[1:3], locM[4:6], modvQc, s.averageVelocityS,
                                                 s.kernelTreshold, s.albedo, s.iExtinctionLength,
                                                 s.lapseTimeMethod)
+                    # Kernel of each frequency, (K, r, axes): one computation for a scalar
+                    # lapse time, one per frequency for "Peak" (a vector)
+                    kernf(T) = if T isa AbstractVector
+                        [(let (K, r, a) = kern(T[j]); (K[:, j], r, a) end) for j in 1:nCF]
+                    else
+                        K, r, a = kern(T)
+                        [(view(K, :, j), r, a) for j in 1:nCF]
+                    end
                     if s.kernelType == "differential"
                         # MuRAT 4.0: kernels at the start and at the end of the coda window
-                        KS, rS, aS = kern(tC)
-                        KE, rE, aE = kern(tC .+ s.codaWindow)
+                        KS = kernf(tC)
+                        KE = kernf(tC .+ s.codaWindow)
                         for j in 1:nCF
                             inversionMatrixQc[i, :, j] .=
-                                coda_matrix_row_differential(view(KS, :, j), rS, aS,
-                                                             view(KE, :, j), rE, aE, axesQc)
+                                coda_matrix_row_differential(KS[j]..., KE[j]..., axesQc)
                         end
                     elseif s.kernelType == "average"
                         # Average of the kernels at the centres of nSubwindows subwindows
                         dW = s.codaWindow / s.nSubwindows
-                        kernels = [kern(tC .+ (k - 0.5) * dW) for k in 1:s.nSubwindows]
+                        kernels = [kernf(tC .+ (k - 0.5) * dW) for k in 1:s.nSubwindows]
                         for j in 1:nCF
                             inversionMatrixQc[i, :, j] .= coda_matrix_row_average(
-                                [(view(K, :, j), aK) for (K, _, aK) in kernels], axesQc)
+                                [(Kk[j][1], Kk[j][3]) for Kk in kernels], axesQc)
                         end
                     else
                         # MuRAT 3: one kernel, at the middle of the coda window
-                        K, _, aK = kern(tC .+ s.codaWindow / 2)
+                        Km = kernf(tC .+ s.codaWindow / 2)
                         for j in 1:nCF
-                            inversionMatrixQc[i, :, j] .= coda_matrix_row(view(K, :, j), aK, axesQc)
+                            inversionMatrixQc[i, :, j] .= coda_matrix_row(Km[j][1], Km[j][3], axesQc)
                         end
                     end
                     # Qc matrix rows of the first trace, for the kernel figure

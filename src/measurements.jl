@@ -254,7 +254,8 @@ and `cor`).
 # Arguments
 - `cf`: central frequencies (Hz); `sp`: envelopes (samples × frequencies).
 - `cStart`, `cEnd`: first and last coda samples; `tCoda`: lapse time of the coda
-  start (s); `srate`: sampling rate (Hz, rounded to an integer as in MATLAB).
+  start (s). Scalars, or one value per frequency (`"Peak"` lapse time, MuRAT 4.1.1).
+- `srate`: sampling rate (Hz, rounded to an integer as in MATLAB).
 - `method`: `"Linearized"` or `"NonLinear"` (input `QcMeasurement`).
 
 # Returns
@@ -263,15 +264,19 @@ and `cor`).
   linear fit; MuRAT 4.0 stored `1/|R|`) for `"Linearized"`, a misfit-based value for
   `"NonLinear"`; 0 where `Qc` is 0.
 """
-function murat_qc(cf, sp, cStart, cEnd, tCoda, srate, method)
+function murat_qc(cf, sp, cStart_all, cEnd_all, tCoda_all, srate, method)
     lcf = length(cf)
     # Working precision: the promoted float type of frequencies, envelopes and lapse time
-    FT = float(promote_type(eltype(cf), eltype(sp), typeof(tCoda)))
+    FT = float(promote_type(eltype(cf), eltype(sp), eltype(tCoda_all)))
     Qc = zeros(FT, lcf)
     unc = zeros(FT, lcf)
     srate = Int(round(srate, RoundNearestTiesAway))
     si = one(FT) / srate
     for i in 1:lcf
+        # Coda window of this frequency (the same for all with a scalar window)
+        cStart = cStart_all[min(i, length(cStart_all))]
+        cEnd = cEnd_all[min(i, length(cEnd_all))]
+        tCoda = tCoda_all[min(i, length(tCoda_all))]
         env = sp[cStart:cEnd, i]
         lenv = length(env)
         cf_i = cf[i]
@@ -289,10 +294,8 @@ function murat_qc(cf, sp, cStart, cEnd, tCoda, srate, method)
             R = cor(lt, y)
             if p[1] < 0
                 Qc[i] = -p[1]
-                # MuRAT 4.1 stores the correlation coefficient itself (4.0: 1/|R|).
-                # MATLAB quirk kept: Murat_retainQc (RZZ < 1/fT), Murat_dataWarning and
-                # Murat_declustering (keeps the largest 1/RZZ) were not changed with it,
-                # so they now test |R| as if it were 1/|R| (see murat_retain_qc)
+                # MuRAT 4.1 stores the correlation coefficient itself (4.0: 1/|R|);
+                # murat_weight_qc and murat_retain_qc read it as |R| (MuRAT 4.1.1)
                 unc[i] = abs(R)
             end
         elseif method == "NonLinear"
@@ -353,7 +356,8 @@ MATLAB: `Murat_body.m`.
 - `bodyWindow`: direct-wave window length (s).
 - `startNoise`: start of the noise window (s from the trace start).
 - `srate`: sampling rate (Hz); `sp`: envelopes (samples × frequencies).
-- `cursorPick`: pick sample; `cStart`, `cEnd`: first and last coda samples.
+- `cursorPick`: pick sample; `cStart`, `cEnd`: first and last coda samples, scalars
+  or one per frequency (`"Peak"` lapse time, MuRAT 4.1.1).
 
 # Returns
 - `ratioBodyCoda`, `ratioCodaNoise`: vectors, one value per frequency.
@@ -364,11 +368,14 @@ function murat_body(bodyWindow, startNoise, srate, sp, cursorPick, cStart, cEnd)
     n0 = floor(Int, startNoise * srate)
     n1 = n0 + intSamples
     ps1 = floor(Int, cursorPick + intSamples - 1)
-    lengthSamples = length(cStart:cEnd)
     dt = 1 / srate
-    # Trapezoidal integrals; coda energy normalized by (coda length / direct length)
+    # Trapezoidal integrals; coda energy normalized by (coda length / direct length),
+    # in the coda window of each frequency
     PS = trapz_columns(sp[cursorPick:ps1, :], dt)
     noise = trapz_columns(sp[n0:n1, :], dt)
-    coda = trapz_columns(sp[cStart:cEnd, :], dt) ./ eltype(PS)(lengthSamples / intSamples)
+    coda = map(axes(sp, 2)) do k
+        c0, c1 = cStart[min(k, length(cStart))], cEnd[min(k, length(cEnd))]
+        trapz_columns(sp[c0:c1, k:k], dt)[1] / eltype(PS)(length(c0:c1) / intSamples)
+    end
     return PS ./ coda, coda ./ noise
 end

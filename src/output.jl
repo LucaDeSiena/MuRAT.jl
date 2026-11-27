@@ -22,12 +22,12 @@ function murat_summary(m::Murat)
     nF = length(cf)
     av = zeros(2, nF)
     for k in 1:nF
-        # Mean of retained Qc⁻¹ weighted by uncertaintyQc (as MATLAB RZZ weights),
+        # Mean of retained Qc⁻¹ weighted by murat_weight_qc (MuRAT 4.1.1),
         # plus the unweighted standard deviation
         r = m.Qc.retainQc[:, k]
         Qm = m.Qc.inverseQc[r, k]
-        RZZ = m.Qc.uncertaintyQc[r, k]
-        av[1, k] = sum(RZZ .* Qm) / sum(RZZ)
+        w = murat_weight_qc(m.Qc.uncertaintyQc[r, k], m.input.QcMeasurement)
+        av[1, k] = sum(w .* Qm) / sum(w)
         av[2, k] = std(Qm)
     end
     m.Qc.averageQcFrequency = av

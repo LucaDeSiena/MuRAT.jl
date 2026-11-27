@@ -368,16 +368,16 @@ function murat_smoothing(coordPrior, smoothValue, sigmaM)
 end
 
 """
-    murat_inversion_qc(Ac, Qm, method, iter, RZZ, coordPrior, dampValue, smoothValue, D = nothing; rng)
+    murat_inversion_qc(Ac, Qm, method, iter, wQc, coordPrior, dampValue, smoothValue, D = nothing; rng)
         -> (Qc, misfit, dampValue, lcurve)
 
 `Murat_inversionQc` (Tikhonov): weighted, damped, non-negative inversion of
 the measured inverse Qc. Returns `(Qc, misfit, dampValue, lcurve)`.
 Maps the inverse coda quality factor measured on each trace onto the grid
 cells, using the coda sensitivity kernels (Qc⁻¹ of a trace ≈ kernel-weighted
-average of the cell values). Data and matrix rows are weighted by `RZZ²` (MuRAT 4.1;
-4.0 used `(1/RZZ)²`, the same weights for `"Linearized"`, whose `RZZ` changed from
-`1/|R|` to `|R|`, but the inverse ones for `"NonLinear"`, kept as MATLAB).
+average of the cell values). Data and matrix rows are multiplied by the weights
+`wQc` of `murat_weight_qc` (|R|² for `"Linearized"`, 1/σ² for `"NonLinear"`, as MuRAT
+4.0 and 4.1.1; 4.1.0 used σ² for `"NonLinear"`).
 MATLAB: `Murat_inversionQc.m` of MuRAT 4.1; only `method == "Tikhonov"` is available
 (`"Particle"`, `"Annealing"`, `"Global"` raise an error). MATLAB's lower bound
 min(Qm) and smoothing covariance (`Murat_smoothing`) apply only to those other
@@ -389,7 +389,7 @@ methods; FISTA uses x ≥ 0 and starts from the regionalized model `m0`.
 - `Qm`: measured inverse Qc per trace (nData).
 - `method`: inversion method name (`s.inversionMethod`).
 - `iter`: maximum solver iterations.
-- `RZZ`: uncertainty of each Qm measurement (nData); weights are RZZ².
+- `wQc`: weight of each Qm measurement (nData), from `murat_weight_qc`.
 - `coordPrior`: coordinates of the inverted cells (nModel × 3), unused by the
   Tikhonov method (smoothing covariance of the other methods).
 - `dampValue`: damping relative to ||W Ac|| (largest singular value of the weighted
@@ -409,11 +409,9 @@ methods; FISTA uses x ≥ 0 and starts from the regionalized model `m0`.
 - `dampValue`: relative damping actually used (needed by the synthetic tests).
 - `lcurve`: `(rho, eta, reg_param)`.
 """
-function murat_inversion_qc(Ac, Qm, method, iter, RZZ, coordPrior, dampValue, smoothValue, D = nothing; rng)
-    # Data weighting: W = diag(RZZ²) multiplies both G and the data (MuRAT 4.1:
-    # "weight by correlation coefficient squared"; for "NonLinear" RZZ is still the
-    # misfit-based uncertainty, so larger uncertainties get larger weights, as MATLAB)
-    W = Diagonal(RZZ .^ 2)
+function murat_inversion_qc(Ac, Qm, method, iter, wQc, coordPrior, dampValue, smoothValue, D = nothing; rng)
+    # Data weighting: W = diag(wQc) multiplies both G and the data
+    W = Diagonal(wQc)
     # Starting model (regionalization): kernel-weighted mean of the data per cell
     m0 = vec(sum(Ac .* Qm, dims = 1)) ./ vec(sum(Ac, dims = 1))
     method == "Tikhonov" ||
@@ -786,12 +784,12 @@ function murat_inversion(m::Murat; seed = 0)
         # Qc inversion
         rcqc, rtqc = rcQc[:, k], retainQc[:, k]
         Ac_k = Ac_i[rtqc, rcqc, k]
-        RZZ_k = RZZ[rtqc, k]
+        wQc_k = murat_weight_qc(RZZ[rtqc, k], s.QcMeasurement)
         Qm_k = Qm[rtqc, k]
         coordQc = modvQc[rcqc, 1:3, k]
         DQc_k = restrict_operator(Dgrid, rcqc)
         sol, fval, dQc, lc = murat_inversion_qc(Ac_k, Qm_k, s.inversionMethod, s.MaximumIterations,
-                                                RZZ_k, coordQc, valueat(s.dampingValueQc, k),
+                                                wQc_k, coordQc, valueat(s.dampingValueQc, k),
                                                 valueat(s.smoothingValueQc, k), DQc_k; rng = rng)
         modvQc[rcqc, 4, k] .= sol
         residualQc[k] = fval
@@ -855,7 +853,7 @@ function murat_inversion(m::Murat; seed = 0)
         # weights and damping as the real data (col 7 = recovered model)
         re_check = Ac_k * modvQc[rcqc, 6, k]
         solc, _, _, lcs["Qc_Checkerboard"] = murat_inversion_qc(Ac_k, re_check, s.inversionMethod, s.MaximumIterations,
-                                           RZZ_k, coordQc, dQc, valueat(s.smoothingValueQc, k), DQc_k;
+                                           wQc_k, coordQc, dQc, valueat(s.smoothingValueQc, k), DQc_k;
                                            rng = rng)
         modvQc[rcqc, 7, k] .= solc
 
@@ -879,7 +877,7 @@ function murat_inversion(m::Murat; seed = 0)
         if spikeInput !== nothing
             re_spike = Ac_k * modvQc[rcqc, 8, k]
             sols, _, _, lcs["Qc_Spike"] = murat_inversion_qc(Ac_k, re_spike, s.inversionMethod, s.MaximumIterations,
-                                               RZZ_k, coordQc, dQc, valueat(s.smoothingValueQc, k), DQc_k;
+                                               wQc_k, coordQc, dQc, valueat(s.smoothingValueQc, k), DQc_k;
                                                rng = rng)
             modvQc[rcqc, 9, k] .= sols
             re_spikeQ = A_k * modvQ[rcq, 8, k]
