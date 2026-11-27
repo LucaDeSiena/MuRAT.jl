@@ -50,7 +50,19 @@ using Random
         for f in ("input_MSH.jl", "input_Toba.jl", "input_Romania.jl")
             input = include(joinpath(pkgdir(MuRAT), "examples", f))
             @test input isa MuratInput && input.inversionMethod == "Tikhonov"
+            @test input.topography == false
         end
+    end
+
+    @testset "topography option" begin
+        input = include(joinpath(pkgdir(MuRAT), "examples", "input_MSH.jl"))
+        mytopo = ([0.0, 1.0], [0.0, 1.0], zeros(2, 2))
+        @test MuRAT.input_topography(input, nothing) === nothing      # topography = false
+        input.topography = true
+        @test MuRAT.input_topography(input, mytopo) === mytopo         # topo keyword first
+        # GeophysicalModelGenerator is not installed in the test environment: a clear
+        # error with the command to install it
+        @test_throws "Pkg.add(\"GeophysicalModelGenerator\")" MuRAT.input_topography(input, nothing)
     end
 
     @testset "envelope smoothing time" begin
@@ -285,7 +297,11 @@ using Random
         for j in 1:2
             a = murat_coda_matrix(modvQc, K[:, j], r)
             ad = MuRAT.murat_coda_matrix_differential(modvQc, K[:, j], r, KE[:, j], rE)
-            for row in (a, ad)
+            # "average": one subwindow is the "middle" row; several give a valid row
+            a1 = MuRAT.murat_coda_matrix_average(modvQc, [(K, r)], j)
+            a2 = MuRAT.murat_coda_matrix_average(modvQc, [(K, r), (KE, rE)], j)
+            @test a1 ≈ a
+            for row in (a, ad, a2)
                 @test length(row) == size(modv, 1) && all(>=(0), row) && sum(row) ≈ 1
             end
         end
@@ -477,6 +493,24 @@ using Random
         Qm = [fill(0.01, 5); fill(0.012, 5); 0.5; -0.01; 0.011]
         RZZ = [fill(10.0, 11); 10; 1000]
         @test MuRAT.murat_retain_qc(0.006, Qm, RZZ, "Linearized") == [trues(10); 0; 0; 0]
+        # Defaults (mean, 2 std, no ray-length cut) are the MATLAB selection
+        @test MuRAT.murat_retain_qc(0.006, Qm, RZZ, "Linearized"; centre = "mean", nStd = 2,
+                                    rayLength = fill(5000.0, 13), minRayLength = 0) ==
+              [trues(10); 0; 0; 0]
+        # "median": median ± n·1.4826 MAD, symmetric (a low outlier also goes)
+        Qmm = [0.010, 0.011, 0.012, 0.010, 0.011, 0.012, 0.010, 0.011, 0.001, 0.5]
+        RZm = fill(10.0, 10)
+        @test MuRAT.murat_retain_qc(0.006, Qmm, RZm, "Linearized"; centre = "median") ==
+              [trues(8); 0; 0]
+        @test MuRAT.murat_retain_qc(0.006, Qmm, RZm, "Linearized"; centre = "mean") ==
+              [trues(9); 0]
+        @test_throws ErrorException MuRAT.murat_retain_qc(0.006, Qmm, RZm, "Linearized"; centre = "mode")
+        # Minimum ray length (km; rayLength in m), for both measurement methods
+        len = [fill(20e3, 8); 5e3; 5e3]
+        @test MuRAT.murat_retain_qc(0.006, Qmm, RZm, "Linearized"; centre = "median",
+                                    rayLength = len, minRayLength = 10) == [trues(8); 0; 0]
+        @test MuRAT.murat_retain_qc(0.006, Qmm, fill(0.001, 10), "NonLinear";
+                                    rayLength = len, minRayLength = 10) == [trues(8); 0; 0]
 
         # Declustering keeps, per station and cell, the smallest uncertainty; a repeated
         # location (rows 1 and 2) uses the first recording's uncertainty and index
@@ -484,6 +518,49 @@ using Random
         loc = [0.5 0.5 5000 0.2 0.2 0; 0.5 0.5 5000 0.2 0.2 0; 0.5 0.5 5000 0.3 0.3 0; 0.6 0.6 5000 0.2 0.2 0]
         @test MuRAT.murat_declustering([0, 0, 0], [1, 1, -10000], [0, 1], [0, 1], [0, -10000], "NonLinear",
                                        [0.5, 0.1, 0.2, 0.3], loc, 1) == [0, 0, 1, 1]
+        # Events binned once per cell give the same result as the brute-force search over
+        # all refined cells (the former code), with events exactly on cell boundaries
+        # (in no cell) and outside the grid
+        function declustering_bruteforce(origin, ending, x, y, z, uncertainty, locationsDeg, factor)
+            lat_grid = collect(range(origin[2], ending[2], length = length(y) * factor))
+            lon_grid = collect(range(origin[1], ending[1], length = length(x) * factor))
+            z_grid = -collect(range(origin[3], ending[3], length = length(z) * factor))
+            loc, idx = MuRAT.unique_rows_stable(locationsDeg)
+            indKeep = falses(length(uncertainty))
+            kept = zeros(0, 8)
+            for i in 1:length(lon_grid)-1, j in 1:length(lat_grid)-1, k in 1:length(z_grid)-1
+                f = @views findall((loc[:, 1] .> lon_grid[i]) .& (loc[:, 1] .< lon_grid[i+1]) .&
+                                   (loc[:, 2] .> lat_grid[j]) .& (loc[:, 2] .< lat_grid[j+1]) .&
+                                   (loc[:, 3] .> z_grid[k]) .& (loc[:, 3] .< z_grid[k+1]))
+                isempty(f) && continue
+                orig = idx[f]
+                ev = hcat(loc[f, :], 1 ./ uncertainty[orig], orig)
+                d, _ = MuRAT.sortrows_matlab(ev, [4, 7])
+                kept = vcat(kept, d[MuRAT.unique_last_indices(d[:, 4]), :])
+            end
+            isempty(kept) && return indKeep
+            indKeep[Int.(MuRAT.sortrows_matlab(kept, [8])[1][:, 8])] .= true
+            return indKeep
+        end
+        origin, ending = [46.0, -122.5, 2000], [46.4, -122.0, -8000]
+        lon_grid = collect(range(origin[1], ending[1], length = 3 * 2))
+        lat_grid = collect(range(origin[2], ending[2], length = 4 * 2))
+        z_grid = -collect(range(origin[3], ending[3], length = 3 * 2))
+        rngd = Random.MersenneTwister(3)
+        n = 400
+        ev = hcat(origin[1] .+ (ending[1] - origin[1]) .* (1.2 .* rand(rngd, n) .- 0.1),
+                  origin[2] .+ (ending[2] - origin[2]) .* (1.2 .* rand(rngd, n) .- 0.1),
+                  -origin[3] .+ (origin[3] - ending[3]) .* (1.2 .* rand(rngd, n) .- 0.1))
+        ev[1:40, 1] .= rand(rngd, lon_grid, 40)     # on boundaries (incl. the grid edges)
+        ev[41:80, 2] .= rand(rngd, lat_grid, 40)
+        ev[81:120, 3] .= rand(rngd, z_grid, 40)
+        ev = ev[rand(rngd, 1:n, 2n), :]              # repeated events
+        sta = [46.1 -122.1 100; 46.2 -122.3 200; 46.3 -122.2 300][rand(rngd, 1:3, 2n), :]
+        locs = hcat(ev, sta)
+        unc = rand(rngd, 2n)
+        keep = MuRAT.murat_declustering(origin, ending, 1:3, 1:4, 1:3, "NonLinear", unc, locs, 2)
+        @test keep == declustering_bruteforce(origin, ending, 1:3, 1:4, 1:3, unc, locs, 2)
+        @test 0 < count(keep) < 2n
 
         # Peak delay: robust line in log-log, the outlier and invalid data are not kept
         n = 20
@@ -672,6 +749,13 @@ using Random
             @test isfile(joinpath("MSH", "Tests", "LCurve", "L-curve_Q_Checkerboard_3_Hz.txt"))
             @test length(m.Qc.lcurves) == 24 && haskey(m.Qc.lcurves, "Qc_Spike_18_Hz")
             @test isfile(joinpath("MSH", "Results", "MuRAT_3_Hz.vts"))
+            @test !isfile(joinpath("MSH", "Results", "MuRAT_3_Hz_interp.vts"))
+            # paraviewInterpolation = true: interpolated copies on a grid 5 times finer
+            m.input.paraviewInterpolation = true
+            vts = murat_paraview(m)
+            @test length(vts) == 8 && all(isfile, vts)
+            @test isfile(joinpath("MSH", "Results", "MuRAT_3_Hz_interp.vts"))
+            m.input.paraviewInterpolation = false
             @test isfile(joinpath("MSH", "temp", "Murat_inverse.jld2"))
             @test murat_load(joinpath("MSH", "temp", "Murat_inverse.jld2")).Qc.modvQc == m.Qc.modvQc
 

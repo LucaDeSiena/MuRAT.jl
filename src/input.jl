@@ -33,10 +33,16 @@ Fields without a default are mandatory keywords.
   D = v_S/(3 B0 Le⁻¹) (MuRAT 4.1);
   `kernelTreshold`: factor dividing the grid for the kernel computation;
   `kernelType`: `"differential"` (default, MuRAT 4.0: kernel at the coda start minus
-  kernel at the coda end) or `"middle"` (MuRAT 3: kernel at the middle of the coda
-  window);
+  kernel at the coda end), `"middle"` (MuRAT 3: kernel at the middle of the coda
+  window) or `"average"` (mean of the kernels at the centres of `nSubwindows`
+  equal subwindows of the coda window; `nSubwindows`, default 5);
   `QcMeasurement`: `"Linearized"` or `"NonLinear"`; `fitTresholdLinear`: threshold
   on the Qc uncertainty used to retain Qc measurements (`Murat_retainQc`).
+- `QcMinRayLength`: minimum ray length (km) of the data used for Qc (default 0).
+  `QcSelectionCentre`: `"mean"` (default, MuRAT: keep Qc⁻¹ < mean + n std) or
+  `"median"` (keep Qc⁻¹ within median ± n · 1.4826 MAD, robust to outliers);
+  `QcSelectionNStd`: n (default 2). The mean/median selection is used only with
+  `QcMeasurement = "Linearized"`; peak delay and Q are unchanged.
 - `origin`, `ending`: grid corners `[lat, lon, altitude in m]`; `gridLat`, `gridLong`,
   `gridZ`: number of nodes; `sections`: figure sections `[lat, lon, altitude in m]`.
 - `availableVelocity`: 0 = 1D model, 1 = 3D model; `namev`: model file name;
@@ -60,9 +66,20 @@ Fields without a default are mandatory keywords.
   input/output are drawn at the exact section positions, interpolated on a grid
   this many times finer (default 3; 1 = flat cells on the nearest grid planes, as
   the hit map, kernels and spikes). MATLAB `Murat_plot.m` uses a fixed `divi = 5`.
+- `paraviewInterpolation`: `false` (default) writes the ParaView files on the
+  inversion grid only; `true` also writes `Results/MuRAT_<f>_Hz_interp.vts`, the
+  models and tests trilinearly interpolated on a grid 5 times finer (as the
+  interpolated maps of the MATLAB files, `divi = 5`; see [`murat_paraview`](@ref)).
 - `SaveMatFiles`: 1 to write MATLAB files (needs `using MAT`): the maps of
   `Murat_plot.m` in `<label>/matfiles` and a compact `<label>/Murat_summary.mat`
   (see [`murat_matfiles`](@ref)); 0 (default) to skip them.
+- `topography`: `true` to draw the topography on the vertical sections of the
+  figures (downloaded once per run with GeophysicalModelGenerator, which must be
+  installed and is loaded automatically, see [`murat_topography`](@ref));
+  `false` (default) for none. `topographyFile`: GMT
+  relief grid (default `"@earth_relief_15s"`); `topographyMargin`: margin (degrees,
+  default 0.05) added around the grid limits. A `topo` keyword given to
+  `run_murat` or `murat_plot` is used instead.
 """
 Base.@kwdef mutable struct MuratInput
     # Data and labels
@@ -101,9 +118,16 @@ Base.@kwdef mutable struct MuratInput
     kernelTreshold::Float64
     # "differential" (MuRAT 4.0): K(tCoda) - K(tCoda + codaWindow);
     # "middle" (MuRAT 3): K(tCoda + codaWindow/2)
+    # "average": mean of K at the centres of nSubwindows subwindows
     kernelType::String = "differential"
+    nSubwindows::Int = 5
     QcMeasurement::String
     fitTresholdLinear::Float64
+    # Qc data selection: minimum ray length (km, 0 = all), outlier selection centred on
+    # the "mean" (MuRAT: Qc⁻¹ < mean + n std) or the "median" (median ± n·1.4826 MAD)
+    QcMinRayLength::Float64 = 0
+    QcSelectionCentre::String = "mean"
+    QcSelectionNStd::Float64 = 2
     # Grid
     origin::Vector{Float64}
     ending::Vector{Float64}
@@ -141,9 +165,17 @@ Base.@kwdef mutable struct MuratInput
     PlotParameters::Int = 1
     # Interpolation factor of the result and checkerboard maps (1 = flat cells)
     plotInterpolation::Int = 3
+    # ParaView files: false = inversion grid only; true = also an interpolated copy
+    # on a grid 5 times finer
+    paraviewInterpolation::Bool = false
     # MATLAB files: 1 writes <label>/matfiles (as Murat_plot.m) and
     # <label>/Murat_summary.mat; needs `using MAT`
     SaveMatFiles::Int = 0
+    # Topography on the vertical sections of the figures (GeophysicalModelGenerator,
+    # must be installed; loaded automatically): GMT relief grid and margin (degrees)
+    topography::Bool = false
+    topographyFile::String = "@earth_relief_15s"
+    topographyMargin::Float64 = 0.05
 end
 
 """
