@@ -18,11 +18,13 @@ WriteVTK = "64499a7a-5c06-52f2-abe2-ccb03c286192"
 
 [weakdeps]
 CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
+GeophysicalModelGenerator = "3700c31b-fa53-48a6-808a-ef22d5a84742"
 MAT = "23992714-dd62-5051-b70f-ba57cb901cac"
 NCDatasets = "85f8d34a-cbdd-5861-8df4-14fed0d494ab"
 
 [extensions]
 MuratMakieExt = "CairoMakie"
+MuratGMGExt = "GeophysicalModelGenerator"
 MuratMATExt = "MAT"
 MuratNCExt = "NCDatasets"
 
@@ -31,6 +33,7 @@ CairoMakie = "0.15"
 DSP = "0.8.6"
 DelimitedFiles = "1"
 FFTW = "1.10.0"
+GeophysicalModelGenerator = "0.8, 0.9"
 JLD2 = "0.6.7"
 MAT = "0.10, 0.11, 0.12"
 NCDatasets = "0.14"

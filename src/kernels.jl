@@ -382,3 +382,51 @@ function coda_matrix_row_differential(KS::AbstractVector, rS, aS, KE::AbstractVe
     a = unfold_field(mK)
     return a ./ sum(a)
 end
+
+"""
+    murat_coda_matrix_average(modvQc, kernels, j) -> a
+
+Average coda sensitivity kernel on the inversion grid (`kernelType = "average"`):
+the kernels at the centres of the `nSubwindows` subwindows of the coda window are
+interpolated at the inversion nodes and averaged (midpoint rule for the time
+average of the kernel over the window, as `trapz(t, K) / codaWindow`). The
+average is repaired and normalized as in [`murat_coda_matrix`](@ref): with one
+subwindow it gives the same row as `kernelType = "middle"`. No MATLAB counterpart.
+
+# Arguments
+- `modvQc`: inversion grid, nModel × ≥3 `[x y z ...]` in m.
+- `kernels`: vector of `(K, r)` from `murat_kernels`, one per subwindow.
+- `j`: frequency index (column of each `K`).
+
+# Returns
+- `a`: Qc inversion matrix row (length nModel), sum 1.
+"""
+function murat_coda_matrix_average(modvQc, kernels, j::Integer)
+    iaxes = grid_axes(modvQc)
+    return coda_matrix_row_average([(view(K, :, j), grid_axes(r)) for (K, r) in kernels], iaxes)
+end
+
+"""
+    coda_matrix_row_average(kernels, iaxes) -> a
+
+`murat_coda_matrix_average` with, for each subwindow, the kernel for one frequency
+and the grid vectors of its kernel grid given as `(K, kaxes)`, and the grid vectors
+of the inversion grid (`iaxes`), as returned by `grid_axes`.
+"""
+function coda_matrix_row_average(kernels, iaxes)
+    mK = nothing
+    hasNaN = false
+    for (K, kaxes) in kernels
+        mKk = kernel_on_grid(K, kaxes, iaxes)
+        # A node outside one kernel grid counts as zero sensitivity at that time
+        hasNaN |= any(isnan, mKk)
+        mKk[isnan.(mKk)] .= 0
+        mK === nothing ? (mK = mKk) : (mK .+= mKk)
+    end
+    mK ./= length(kernels)
+    if hasNaN || all(==(0), mK)
+        mK[mK .== 0] .= floatmin(eltype(mK))
+    end
+    a = unfold_field(mK)
+    return a ./ sum(a)
+end

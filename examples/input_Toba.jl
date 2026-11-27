@@ -11,6 +11,9 @@ MuratInput(
     dataDirectory          = joinpath(@__DIR__, "sac_Toba"),
     label                  = "Toba",
     velocityFolder         = joinpath(@__DIR__, "velocity_models"),
+    # Threads: kept for compatibility with MATLAB (Julia uses the threads it was
+    # started with, e.g. julia -t 6)
+    workers                = nothing,
 
     # SAC header times: origin (nothing = "o"), P and S picks (nothing = "t0")
     originTime             = "o",
@@ -52,12 +55,22 @@ MuratInput(
     # "Theoretical" (D = vS / (3 B0 Le⁻¹), from albedo and inverse extinction length)
     diffusionConstant      = "Inverted",
     kernelTreshold         = 1,
-    # "differential" (MuRAT 4.0, default) or "middle" (MuRAT 3)
+    # Qc kernel: "differential" (MuRAT 4.0, default: kernel at the coda start minus
+    # kernel at the coda end), "middle" (MuRAT 3: kernel at the middle of the coda
+    # window) or "average" (mean of the kernels at the centres of nSubwindows
+    # subwindows of the coda window; nSubwindows is used only with "average")
     kernelType             = "differential",
+    nSubwindows            = 5,
 
     # Qc measurement ("Linearized" or "NonLinear") and fit threshold
     QcMeasurement          = "NonLinear",
     fitTresholdLinear      = 0,
+    # Qc data selection: minimum ray length (km, 0 = all rays); outliers removed around
+    # the "mean" (MuRAT: Qc⁻¹ < mean + n std) or the "median" (median ± n·1.4826 MAD),
+    # with n = QcSelectionNStd; mean/median only with QcMeasurement = "Linearized"
+    QcMinRayLength         = 0,
+    QcSelectionCentre      = "mean",
+    QcSelectionNStd        = 2,
 
     # Grid: origin and end [lat, lon, altitude (m)], number of nodes
     origin                 = [0, 96, 2000],
@@ -108,4 +121,19 @@ MuratInput(
     PlotCheckers           = 1,
     PlotSpikes             = 1,
     PlotParameters         = 1,
+    # Result and checkerboard maps interpolated on a grid this many times finer
+    # (1 = flat cells on the inversion grid)
+    plotInterpolation      = 3,
+    # Topography on the vertical sections of the figures (downloaded from the GMT
+    # server; needs GeophysicalModelGenerator installed: Pkg.add("GeophysicalModelGenerator"))
+    topography             = false,
+    # Relief grid (GMT name) and margin (degrees) added around the grid limits
+    topographyFile         = "@earth_relief_15s",
+    topographyMargin       = 0.05,
+
+    # Output files: MATLAB files in <label>/matfiles and <label>/Murat_summary.mat
+    # (1 = yes, needs MAT installed and loaded: using MAT); ParaView files also
+    # interpolated on a 5 times finer grid (Results/MuRAT_<f>_Hz_interp.vts)
+    SaveMatFiles           = 0,
+    paraviewInterpolation  = false,
 )

@@ -30,7 +30,7 @@ using WriteVTK
 export MuratInput, Murat, run_murat
 export murat_checks, murat_data, murat_selection, murat_inversion, murat_summary
 export murat_paraview, murat_save, murat_save_inversion, murat_load, murat_plot, murat_matfiles
-export murat_damping_runs
+export murat_damping_runs, murat_topography
 export read_sac, murat_envelope, murat_kernels, murat_coda_matrix, murat_rays
 
 include("utils.jl")
@@ -80,6 +80,53 @@ The method is defined in the package extension `ext/MuratMATExt.jl`.
 function murat_matfiles end
 
 """
+    murat_topography(input::MuratInput) -> GeoData
+
+Topography (km) over the grid limits plus `input.topographyMargin` degrees, from the
+GMT relief grid `input.topographyFile`, for the vertical sections of the figures.
+Called by [`run_murat`](@ref) and [`murat_plot`](@ref) when `input.topography` is
+`true`. No MATLAB counterpart. The method is defined in the package extension
+`ext/MuratGMGExt.jl`, loaded with `using GeophysicalModelGenerator` (done
+automatically for `topography = true` when the package is installed, see
+[`load_topography_package`](@ref)).
+"""
+function murat_topography end
+
+"""
+    load_topography_package()
+
+Loads GeophysicalModelGenerator (and with it the extension that defines
+[`murat_topography`](@ref)) if it is installed but not loaded. Called only when
+`topography = true`. If the package is not installed, stops with the command to
+install it; MuRAT.jl does not change the user's Julia environment.
+"""
+function load_topography_package()
+    Base.invokelatest(hasmethod, murat_topography, Tuple{MuratInput}) && return nothing
+    id = Base.identify_package("GeophysicalModelGenerator")
+    id === nothing &&
+        error("topography = true needs GeophysicalModelGenerator, which is not installed. " *
+              "Install it once with\n    using Pkg; Pkg.add(\"GeophysicalModelGenerator\")\n" *
+              "or set topography = false.")
+    @info "topography = true: loading GeophysicalModelGenerator."
+    Base.require(id)
+    return nothing
+end
+
+"""
+    input_topography(input::MuratInput, topo) -> topo or nothing
+
+Topography for the figures: `topo` if given, else, with `input.topography = true`,
+[`murat_topography`](@ref) (GeophysicalModelGenerator is loaded if needed), else
+`nothing`.
+"""
+function input_topography(input::MuratInput, topo)
+    (topo !== nothing || !input.topography) && return topo
+    load_topography_package()
+    # invokelatest: the method may have been defined just now, by loading the package
+    return Base.invokelatest(murat_topography, input)
+end
+
+"""
     read_litho1(path, lat, lon) -> Matrix
 
 1D velocity profile of the LITHO1.0 model (NetCDF file `path`) at the model node
@@ -116,6 +163,9 @@ repeated for each value by [`murat_damping_runs`](@ref); the last run is returne
 - `plots`: create the figures (needs `using CairoMakie` beforehand).
 - `topo`: optional topography for the vertical sections of the figures, e.g. the
   `GeoData` returned by GeophysicalModelGenerator `import_topo` (see `murat_plot`).
+  Without it, `input.topography = true` downloads it at the start of the run
+  ([`murat_topography`](@ref); GeophysicalModelGenerator, if installed, is loaded
+  if needed).
 
 # Returns
 - the `Murat` container with all settings and results (also written to
@@ -128,6 +178,12 @@ function run_murat(input::MuratInput; plots::Bool = true, topo = nothing)
         input = deepcopy(input)
         baseLabel = input.label
         murat_damping_runs(input)
+    end
+
+    # Topography for the figures (input.topography), before the long stages so that an
+    # missing package or download error stops the run at once
+    if plots && hasmethod(murat_plot, Tuple{Murat})
+        topo = input_topography(input, topo)
     end
 
     # Stage 1: folders, SAC header checks, grids and velocity models

@@ -28,7 +28,9 @@ stored in `m.Qc.firstKernel` instead.
 
 The Qc kernels follow `kernelType`: `"differential"` (MuRAT 4.0, default) uses the
 kernels at the start and at the end of the coda window (`murat_coda_matrix_differential`),
-`"middle"` (MuRAT 3) one kernel at the middle of the window (`murat_coda_matrix`).
+`"middle"` (MuRAT 3) one kernel at the middle of the window (`murat_coda_matrix`),
+`"average"` the mean of the kernels at the centres of `nSubwindows` subwindows
+(`murat_coda_matrix_average`).
 
 Traces that fail the coda-length or travel-time checks keep NaN measurements
 (and zero Qc matrix rows); their count is printed as a percentage at the end.
@@ -90,8 +92,9 @@ function murat_data(m::Murat)
 
     # Traces are independent: each thread writes only row (slot) i of the outputs, so no
     # locking is needed; `done` is an atomic counter for the progress message
-    s.kernelType in ("differential", "middle") ||
-        error("kernelType must be \"differential\" or \"middle\", not \"$(s.kernelType)\"")
+    s.kernelType in ("differential", "middle", "average") ||
+        error("kernelType must be \"differential\", \"middle\" or \"average\", not \"$(s.kernelType)\"")
+    s.nSubwindows >= 1 || error("nSubwindows must be at least 1")
     done = Threads.Atomic{Int}(0)
     failed = zeros(Bool, nData)
     Threads.@threads for i in 1:nData
@@ -148,6 +151,14 @@ function murat_data(m::Murat)
                             inversionMatrixQc[i, :, j] .=
                                 coda_matrix_row_differential(view(KS, :, j), rS, aS,
                                                              view(KE, :, j), rE, aE, axesQc)
+                        end
+                    elseif s.kernelType == "average"
+                        # Average of the kernels at the centres of nSubwindows subwindows
+                        dW = s.codaWindow / s.nSubwindows
+                        kernels = [kern(tC .+ (k - 0.5) * dW) for k in 1:s.nSubwindows]
+                        for j in 1:nCF
+                            inversionMatrixQc[i, :, j] .= coda_matrix_row_average(
+                                [(view(K, :, j), aK) for (K, _, aK) in kernels], axesQc)
                         end
                     else
                         # MuRAT 3: one kernel, at the middle of the coda window
