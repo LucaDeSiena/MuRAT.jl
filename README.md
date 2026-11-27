@@ -221,6 +221,10 @@ In Julia the results are in the same places as in the MATLAB structure
 - **3D `griddata`** uses Qhull's Delaunay triangulation; on a regular grid the
   triangulation is not unique, so rescaled velocity models differ slightly from
   MATLAB at some nodes.
+- **Components** (2 or 3): a component rejected in the data stage (NaN measurements,
+  e.g. coda window cut by the end of that file) is skipped when the components of a
+  recording are averaged. In MATLAB 4.1 it makes the averages of the recording NaN,
+  so its other components are lost.
 - **Parallel processing**: Julia threads instead of a MATLAB parallel pool
   (`workers`, see *Running*).
 - **Damping sweeps**: the inversion results of each run are saved next to the forward

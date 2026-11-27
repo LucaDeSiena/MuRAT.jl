@@ -499,7 +499,7 @@ MATLAB: `interp1(..., 'pchip', 'extrap')` (used in `Murat_readLithos1.m`).
 """
 function pchip(x::AbstractVector, y::AbstractVector, xq)
     n = length(x)
-    T = promote_type(eltype(y), Float32)
+    T = float(eltype(y))
     h = diff(x)
     del = diff(y) ./ h
     d = zeros(T, n)

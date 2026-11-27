@@ -120,6 +120,7 @@ using Random
         p = MuRAT.pchip(x, y, collect(0:0.01:1))
         @test all(diff(p) .>= -1e-12)                 # monotone where the data are
         @test MuRAT.pchip([0.0, 1.0], [0.0, 2.0], [0.5, 2.0]) ≈ [1.0, 4.0]
+        @test MuRAT.pchip([0, 1, 2], [0, 1, 4], [0.5]) isa Vector{Float64}   # integers: Float64
     end
 
     @testset "checkerboard and robust fit" begin
@@ -148,6 +149,12 @@ using Random
         @test isapprox(ql[1], Qc, rtol = 0.02)
         # MuRAT 4.1: the "Linearized" uncertainty is the correlation coefficient |R|
         @test 0.99 < uncl[1] <= 1
+        # Late coda at 24 Hz: exp(-2πf L Qc⁻¹) underflows for the largest trial values,
+        # whose NaN misfits are ignored (as MATLAB min)
+        f, cs, t = 24.0, round(Int, 40 * srate), collect(0:1/srate:70)
+        E = t .^ -1.5 .* exp.(-2π * f * Qc .* t)
+        q, _ = MuRAT.murat_qc([f], reshape(E, :, 1), cs, cs + round(Int, 20 * srate) - 1, t[cs], srate, "NonLinear")
+        @test isapprox(q[1], Qc, rtol = 0.02)
     end
 
     @testset "Paasschens function" begin
@@ -451,6 +458,15 @@ using Random
         @test p[1, 1] == 2 && p[1, 2] == 20 && p[2, 1] == 5 && isnan(p[2, 2])
         @test isnan(qm[1, 1]) && isnan(rz[1, 1]) && qm[2, 1] ≈ 0.05 && qm[1, 2] ≈ 0.2
         @test ra == [2.0 20; 5 50] && rc == ra
+        # A rejected trace (NaN measurements) is skipped like a missing component
+        # (MATLAB 4.1 returns NaN for the whole recording)
+        pdn, qn = copy(pd), copy(q)
+        pdn[6, :] .= NaN
+        qn[6, :] .= NaN
+        missn = copy(miss)
+        missn[6, :, 1] .= true                      # NaN peak delays fail the limits
+        p, qm, rz, ra, rc = MuRAT.murat_components(3, pdn, qn, qn, pdn, pdn, missn)
+        @test p[2, 1] == 4.5 && qm[2, 1] ≈ 0.045 && rz[2, 2] ≈ 0.45 && ra == [2.0 20; 4.5 45] && rc == ra
 
         # Qc retained: "NonLinear" = positive Qc and uncertainty below fT
         Qm = [0.01, 0.02, -0.01, 0.03, 0.0, 0.02]
@@ -694,6 +710,16 @@ using Random
             # Ray matrices are stored sparse
             @test m.PD.inversionMatrixPeakDelay isa MuRAT.SparseMatrixCSC
             @test m.Q.inversionMatrixQ isa MuRAT.SparseMatrixCSC
+
+            # murat_selection (run by murat_data) averages the components: with 2 or 3
+            # components it cannot run again on its own output. Here the 448 traces are
+            # read as 224 two-component recordings, on a copy of m
+            mc = Murat(deepcopy(m.input), (MuRAT.MuratSection(copy(getfield(getfield(m, f), :d)))
+                                           for f in (:grid, :rays, :PD, :Qc, :Q))...)
+            mc.input.components, mc.input.declustering = 2, nothing
+            redirect_stdout(() -> murat_selection(mc), devnull)
+            @test size(mc.PD.peakDelay, 1) == 224
+            @test_throws "already" redirect_stdout(() -> murat_selection(mc), devnull)
 
             # A trace that fails in the data stage (here: P pick after the end of the
             # trace) is skipped with a warning; the other traces are not affected
