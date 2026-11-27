@@ -69,8 +69,8 @@ than 50e6 points (only a warning); K is points × frequencies (MATLAB points × 
 frequencies).
 
 # Arguments
-- `T`: lapse time (s); a vector (one per frequency) is averaged when
-  `lapseTimeMethod == "Peak"` (MuRAT 4.0; see the comment in the code for 4.1).
+- `T`: lapse time (s), a scalar. For `lapseTimeMethod == "Peak"` (one lapse time per
+  frequency) `murat_data` calls it once per frequency (MuRAT 4.1.1; 4.0 averaged them).
 - `event`, `station`: coordinates `[x, y, z]` in m (only the first 3 are used).
 - `modv`: inversion grid, nModel × ≥3 `[x y z ...]` in m (sets the grid step).
 - `v`: average (S-wave) velocity (km/s).
@@ -116,11 +116,8 @@ function kernels_with_axes(T, event, station, modv, v, kT, B0, Le_1, lapseTimeMe
     # Local reference centred on the source-station midpoint; S = half-size of the
     # kernel grid (m): distance v T travelled at lapse time plus a 5 km cushion
     origin = (event[1:3] .+ station[1:3]) ./ 2
-    # MuRAT 4.1 removed this average ("each frequency retains its own lapse time"), but
-    # its Murat_kernels then uses the vector T in scalar expressions (colon ranges,
-    # zeros(NT, ...)), which cannot give one kernel per frequency; not ported, the 4.0
-    # average is kept (no change with one frequency or the other lapse-time methods)
-    lapseTimeMethod == "Peak" && (T = mean(T))
+    T isa AbstractVector &&
+        error("kernels: T must be a scalar lapse time; call once per frequency for \"Peak\"")
     S = (v * T + 5) * 1000
     xyzs = event[1:3] .- origin
     xyzr = station[1:3] .- origin

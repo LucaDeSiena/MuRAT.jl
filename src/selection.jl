@@ -39,7 +39,9 @@ function murat_data_warning(files, tresholdnoise, maPD, miPD, fT, peakd, Qm, RZZ
     yes_pd = (peakd .> miPD) .& (peakd .< maPD)
     no_pd = .!yes_pd
     no_Qc = Qm .== 0
-    no_RZZ = QcM == "Linearized" ? RZZ .<= fT : RZZ .< fT
+    # "Linearized" stores |R| (fails when |R| ≤ fT); "NonLinear" stores σ (fails when
+    # σ ≥ fT, the measurements murat_retain_qc discards; no test when fT = 0)
+    no_RZZ = QcM == "Linearized" ? RZZ .<= fT : (fT > 0) .& (RZZ .>= fT)
     no_Q = (rapspcn .< tresholdnoise) .| (rapsp .< tresholdnoise)
     compMissing = cat(no_pd, no_Qc, no_Q, dims = 3)
     # findall: like MATLAB files(mask), also when mask is shorter than files
@@ -159,22 +161,49 @@ function murat_retain_peak_delay(t_phase, l10pd, yesPD, Apd, stDevPD)
 end
 
 """
+    murat_weight_qc(uncertaintyQc, QcM) -> w
+
+`Murat_weightQc` (MuRAT 4.1.1): weight of each inverse Qc measurement, larger
+for better measurements. `murat_qc` stores a different value for each method:
+`"Linearized"` the correlation coefficient `|R|` of the fit (w = |R|²),
+`"NonLinear"` the misfit uncertainty σ (w = 1/σ², the MuRAT 4.0 weight).
+Zero, negative or NaN values get zero weight. Used by the Qc inversion, the
+weighted average Qc of `murat_summary` and the Qc declustering.
+
+# Arguments
+- `uncertaintyQc`: values stored in `m.Qc.uncertaintyQc` (any shape).
+- `QcM`: `"Linearized"` or `"NonLinear"`.
+
+# Returns
+- `w`: weights, same shape as `uncertaintyQc`.
+"""
+function murat_weight_qc(uncertaintyQc, QcM)
+    ok(u) = isfinite(u) && u > 0
+    if QcM == "Linearized"
+        return map(u -> ok(u) ? u^2 : zero(float(u)), uncertaintyQc)
+    elseif QcM == "NonLinear"
+        return map(u -> ok(u) ? inv(u^2) : zero(float(u)), uncertaintyQc)
+    end
+    error("Unknown Qc measurement $QcM")
+end
+
+"""
     murat_retain_qc(fT, Qm, RZZ, QcM) -> retain
 
 `Murat_retainQc`: Qc measurements kept for the inversion.
-`"Linearized"`: positive Qc, `RZZ < 1/fT`, and Qc below mean + 2 standard deviations
-of these.
+`"Linearized"`: positive Qc, correlation coefficient `|R| > fT`, and Qc below
+mean + 2 standard deviations of these.
 `"NonLinear"`: positive Qc and uncertainty below `fT` (below its maximum when
 `fT = 0`). Called once per frequency.
 MATLAB: `Murat_retainQc.m` (unchanged in MuRAT 4.1; MuRAT 3 also required rays shorter
-than 100 km and used mean + 1 standard deviation). MATLAB quirk kept: in MuRAT 4.0 the
-`"Linearized"` uncertainty was `1/|R|`, so `RZZ < 1/fT` meant |R| > fT; MuRAT 4.1
-stores `|R|` (`murat_qc`) without changing this test, so for `fT ≤ 1` it no longer
-rejects any measurement (only Qc > 0 and the 2-standard-deviation limit remain).
+than 100 km and used mean + 1 standard deviation). MuRAT 4.0 stored `1/|R|` and tested
+`RZZ < 1/fT`; 4.1.0 stored `|R|` without changing the test, which then rejected
+nothing. 4.1.1 tests `|R| > fT`, as here.
 
 # Arguments
 - `fT`: uncertainty threshold (input `fitTresholdLinear`).
-- `Qm`, `RZZ`: inverse Qc and its uncertainty, one per recording.
+- `Qm`, `RZZ`: inverse Qc and the value stored by `murat_qc` (`|R|` for
+  `"Linearized"`, σ for `"NonLinear"`), one per recording.
 - `QcM`: `"Linearized"` or `"NonLinear"`.
 - `rayLength`: ray length of each recording (m), used with `minRayLength`.
 - `minRayLength`: minimum ray length (km); shorter rays are not used for Qc
@@ -196,7 +225,7 @@ function murat_retain_qc(fT, Qm, RZZ, QcM; rayLength = nothing, minRayLength = 0
     longEnough = (rayLength === nothing || minRayLength <= 0) ? trues(length(Qm)) :
                  rayLength ./ 1000 .>= minRayLength
     if QcM == "Linearized"
-        tmp = (Qm .> 0) .& (RZZ .< 1 / fT) .& longEnough
+        tmp = (Qm .> 0) .& (RZZ .> fT) .& longEnough
         x = Qm[tmp]
         if centre == "mean"
             return tmp .& (Qm .< mean(x) + nStd * std(x))
@@ -213,36 +242,35 @@ function murat_retain_qc(fT, Qm, RZZ, QcM; rayLength = nothing, minRayLength = 0
 end
 
 """
-    murat_declustering(origin, ending, x, y, z, QcM, uncertainty, locationsDeg, factor)
+    murat_declustering(origin, ending, x, y, z, quality, locationsDeg, factor)
 
 `Murat_declustering`: divides the grid in cells `factor` times smaller and,
 in each cell, keeps for each station the event-station pair with the
-smallest Qc uncertainty.
-Used to reduce the weight of event clusters, for Qc (with the Qc uncertainty)
-and for Q (with 1/coda-to-noise ratio as uncertainty). Called once per
+highest quality.
+Used to reduce the weight of event clusters, for Qc (quality = `murat_weight_qc`)
+and for Q (quality = coda-to-noise ratio). Called once per
 frequency when the input `declustering` is set.
 MATLAB: `Murat_declustering.m`. The MATLAB quirks are kept: the cell is located
-from the event position, stations are identified by their latitude only, the
-`"Linear"` test never matches `"Linearized"` (so 1/uncertainty is always used),
+from the event position, stations are identified by their latitude only,
 and the latitude/longitude step counts follow the original code (see README).
 As MuRAT 4.1, recordings with identical locations are reduced to the first one and
 the uncertainty and returned index are those of that recording (MuRAT 4.0 used the
 position in the reduced list as recording index).
-Since MuRAT 4.1 stores the `"Linearized"` Qc uncertainty as `|R|` (4.0: `1/|R|`),
-keeping the largest 1/uncertainty keeps the pair with the *smallest* correlation
-coefficient (MATLAB 4.1 behaviour, kept).
+MuRAT 4.1.0 passed the method name and the uncertainty and compared the name with
+`"Linear"`, which never matched `"Linearized"`, so it kept the pair with the
+smallest correlation coefficient; 4.1.1 passes a quality score, as here.
 
 # Arguments
 - `origin`, `ending`: grid corners `[lat, lon, altitude (m)]`.
 - `x`, `y`, `z`: grid node vectors (only their lengths are used).
-- `QcM`: Qc method name; `uncertainty`: one value per recording (smaller is better).
+- `quality`: one value per recording (larger is better).
 - `locationsDeg`: `[evla evlo evdp(m) stla stlo stel]`, one row per recording.
 - `factor`: refinement factor of the grid (input `declustering`).
 
 # Returns
 - `indKeep`: Bool, one per recording, the pairs kept.
 """
-function murat_declustering(origin, ending, x, y, z, QcM, uncertainty, locationsDeg, factor)
+function murat_declustering(origin, ending, x, y, z, quality, locationsDeg, factor)
     # Refined grid. lon_grid spans origin[1] -> ending[1] and is compared with column 1
     # (evla), lat_grid with column 2 (evlo): names swapped, values consistent, as in MATLAB.
     # z_grid is depth (m, positive down), like evdp in column 3
@@ -255,7 +283,7 @@ function murat_declustering(origin, ending, x, y, z, QcM, uncertainty, locations
     # One row per event-station pair; f below indexes these unique rows and idx
     # maps them back to the recordings (MuRAT 4.1; 4.0 used f as recording index)
     loc, idx = unique_rows_stable(locationsDeg)
-    indKeep = falses(length(uncertainty))
+    indKeep = falses(length(quality))
     kept = zeros(0, 8)
     # Refined cell (i, j, k) of each event: grid[i] < v < grid[i+1] on each axis, 0 if
     # none (on a cell boundary or outside the grid). The grids are monotonic, so there
@@ -270,7 +298,7 @@ function murat_declustering(origin, ending, x, y, z, QcM, uncertainty, locations
     for c in sort!(unique(filter(c -> all(>(0), c), cells)))
         f = findall(==(c), cells)
         orig = idx[f]
-        ev = hcat(loc[f, :], QcM == "Linear" ? uncertainty[orig] : 1 ./ uncertainty[orig], orig)
+        ev = hcat(loc[f, :], quality[orig], orig)
         d, _ = sortrows_matlab(ev, [4, 7])
         ia = unique_last_indices(d[:, 4])
         kept = vcat(kept, d[ia, :])
@@ -387,8 +415,8 @@ function murat_selection(m::Murat)
                               minRayLength = s.QcMinRayLength, centre = s.QcSelectionCentre,
                               nStd = s.QcSelectionNStd)
         if Declust !== nothing
-            keep = murat_declustering(s.origin, s.ending, g.x, g.y, g.z, QcM, RZZ[:, i],
-                                      locationsDeg, Declust)
+            keep = murat_declustering(s.origin, s.ending, g.x, g.y, g.z,
+                                      murat_weight_qc(RZZ[:, i], QcM), locationsDeg, Declust)
             rQc = rQc .& keep
             declusteredQc[i] = keep
         end
@@ -398,7 +426,7 @@ function murat_selection(m::Murat)
         # Q (coda normalization): valid Qc and both energy ratios above the noise threshold
         rQ = .!isnan.(Qm[:, i]) .& (rapspcn[:, i] .>= s.tresholdNoise) .& (rapsp[:, i] .>= s.tresholdNoise)
         if Declust !== nothing
-            keep = murat_declustering(s.origin, s.ending, g.x, g.y, g.z, QcM, 1 ./ rapspcn[:, i],
+            keep = murat_declustering(s.origin, s.ending, g.x, g.y, g.z, rapspcn[:, i],
                                       locationsDeg, Declust)
             rQ = rQ .& keep
             declusteredQ[i] = keep
