@@ -576,6 +576,43 @@ using Random
         @test findall(.!keep) == [3, 7] && cross == keep
     end
 
+    @testset "NonLinear uncertainty and weighted least squares (MuRAT 4.1.2)" begin
+        # Same values as MATLAB Murat_Qc / Murat_uncertaintyNonLinear (R2025b) on a
+        # deterministic envelope and on a misfit curve
+        sr, cf, tC = 20, 3.0, 60.0
+        t = collect(tC + 1/sr:1/sr:tC + 20)
+        coda(a) = t .^ -1.5 .* exp.(-2π * cf * 0.004 .* t) .* (1 .+ a .* sin.(7 .* t)) .^ 2
+        q, s = MuRAT.murat_qc([cf], reshape(coda(0.3), :, 1), 1, length(t), tC, sr, "NonLinear")
+        @test q[1] ≈ 0.00394 rtol = 1e-12
+        @test s[1] ≈ 4.7193376599092901e-05 rtol = 1e-8
+        qv = collect(1e-5:1e-5:1e-2)
+        E = 10 .+ 1e3 .* abs.(qv .- 0.004)
+        @test MuRAT.murat_uncertainty_nonlinear(qv, E, 50) ≈ 0.00028281321904599112 rtol = 1e-8
+        # σ grows with the noise and does not depend on the amplitude scale
+        _, s0 = MuRAT.murat_qc([cf], reshape(coda(0.05), :, 1), 1, length(t), tC, sr, "NonLinear")
+        _, s2 = MuRAT.murat_qc([cf], reshape(1e6 .* coda(0.3), :, 1), 1, length(t), tC, sr, "NonLinear")
+        @test s0[1] < s[1]
+        @test s2[1] ≈ s[1] rtol = 1e-9
+        # Sharper misfit curve, smaller σ; a perfect fit falls back to the grid step
+        @test MuRAT.murat_uncertainty_nonlinear(qv, 10 .+ 1e4 .* abs.(qv .- 0.004), 50) <
+              MuRAT.murat_uncertainty_nonlinear(qv, E, 50)
+        @test MuRAT.murat_uncertainty_nonlinear(qv, 1e4 .* abs.(qv .- 0.004), 50) ≈ 1e-5
+        # NaN misfits (underflowing predictions) have zero probability
+        En = copy(E); En[qv .> 0.008] .= NaN
+        keep = qv .<= 0.008
+        @test MuRAT.murat_uncertainty_nonlinear(qv, En, 50) ≈
+              MuRAT.murat_uncertainty_nonlinear(qv[keep], E[keep], 50) rtol = 1e-12
+        @test MuRAT.murat_uncertainty_nonlinear(qv, En, 50) ≈ 0.0002828131877079459 rtol = 1e-8
+        # Two measurements of one cell: the solution is sum(w Qm)/sum(w), w = 1/σ²
+        w = MuRAT.murat_weight_qc([1e-3, 2e-3], "NonLinear")
+        Qm = [0.004, 0.008]
+        sol = redirect_stdout(devnull) do
+            MuRAT.murat_inversion_qc(reshape([1.0, 1.0], 2, 1), Qm, "Tikhonov", 5000, w,
+                                     nothing, 0, nothing; rng = Random.MersenneTwister(1))[1]
+        end
+        @test sol[1] ≈ sum(w .* Qm) / sum(w) rtol = 1e-3
+    end
+
     @testset "Qc weights and Peak coda windows (MuRAT 4.1.1)" begin
         # Weights: |R|² for "Linearized", 1/σ² for "NonLinear", 0 for invalid values
         @test MuRAT.murat_weight_qc([0.9, 0.5, 0.0, NaN], "Linearized") ≈ [0.81, 0.25, 0, 0]
@@ -754,8 +791,8 @@ using Random
         end
     end
 
-    # Reference values generated with this version of MuRAT.jl on Julia 1.12 (identical
-    # with 1 and 4 threads); the run writes its output folder MSH into a temporary directory
+    # Reference values generated with this version of MuRAT.jl (MuRAT 4.1.2 port) on
+    # Julia 1.11.9; the run writes its output folder MSH into a temporary directory
     @testset "Mount St. Helens example (regression)" begin
         cd(mktempdir()) do
             input = include(joinpath(pkgdir(MuRAT), "examples", "input_MSH.jl"))
@@ -772,44 +809,44 @@ using Random
             # Data stage
             @test length(m.grid.listSac) == 448
             @test sumk(m.PD.retainPeakDelay) == [416, 402, 410, 420]
-            # MuRAT 4.1.1: declustering no longer prefers failed NonLinear fits (σ = 0); same
-            # counts as MATLAB 4.1.1 (4.1.0: [145, 247, 228, 234])
-            @test sumk(m.Qc.retainQc) == [162, 264, 248, 255]
+            # Same counts as MATLAB 4.1.2 with fitTresholdLinear = 0 (4.1.1 with 0.006:
+            # [162, 264, 248, 255]; 4.1.0: [145, 247, 228, 234])
+            @test sumk(m.Qc.retainQc) == [271, 263, 248, 254]
             @test sumk(m.Q.retainQ) == [143, 202, 242, 238]
             @test sumk(m.PD.raysPeakDelay) == [169, 168, 167, 165]
-            @test sumk(m.Qc.raysQc) == [507, 562, 578, 587]
+            @test sumk(m.Qc.raysQc) == [527, 562, 578, 587]
             @test sumk(m.Q.raysQ) == [139, 159, 165, 166]
             @test size(m.Qc.modvQc) == size(m.Q.modvQ) == (720, 9, 4)
             @test size(m.PD.modvPeakDelay) == (720, 5, 4)
             @test relerr([sum(m.Qc.inverseQc[m.Qc.retainQc[:, k], k]) for k in 1:4],
-                         [1.52718, 1.11913, 0.35946, 0.21867]) < 1e-6
+                         [1.90525, 1.06774, 0.34653, 0.20554]) < 1e-6
             @test sum(m.rays.totalLengthRay) ≈ 7.3918258021e6 rtol = 1e-6
             @test sum(m.PD.inversionMatrixPeakDelay) ≈ 7391.8258021 rtol = 1e-6
             @test relerr(m.PD.fitrobust, [0.3208804066 0.5927370014 0.6183381918 0.6384875599;
                                           0.3269452372 0.09979159832 0.06098681161 0.03825904072]) < 1e-6
 
-            # Inversions (Qc model sums agree with MATLAB 4.1.1 within 2.4e-4 at 3 Hz and 1e-7
-            # at 6-18 Hz: 0.5909364596, 0.5291500618, 0.3140254682, 0.1298736112)
-            @test relerr(col(m.Qc.modvQc, 4, sum), [0.5907933481, 0.5291509013, 0.3140254658, 0.129873618]) < 1e-4
-            @test relerr(col(m.Qc.modvQc, 4, norm), [0.09687998263, 0.07030680618, 0.04611528951, 0.01339459081]) < 1e-4
-            @test relerr(col(m.Q.modvQ, 4, sum), [4.993282343, 2.446509822, 0.9945539997, 0.8232204922]) < 1e-4
-            @test relerr(col(m.Q.modvQ, 4, norm), [0.8636852804, 0.364486798, 0.1288992602, 0.09897252232]) < 1e-4
+            # Inversions (Qc model sums agree with MATLAB 4.1.2 within 7e-7, with the same
+            # retained data: 1.39752498, 0.5885368874, 0.3130299463, 0.1729528865)
+            @test relerr(col(m.Qc.modvQc, 4, sum), [1.397525961, 0.5885369335, 0.3130299429, 0.1729528864]) < 1e-4
+            @test relerr(col(m.Qc.modvQc, 4, norm), [0.1276191146, 0.05813039893, 0.03119328236, 0.0129534987]) < 1e-4
+            @test relerr(col(m.Q.modvQ, 4, sum), [4.676764745, 2.407008806, 1.022989535, 0.8209439997]) < 1e-4
+            @test relerr(col(m.Q.modvQ, 4, norm), [0.7694247672, 0.3568882914, 0.1343441698, 0.09823315433]) < 1e-4
             @test relerr(col(m.PD.modvPeakDelay, 4, sum), [1.650676756, 0.08008874139, -0.6808983896, -13.55687695]) < 1e-4
             @test relerr(col(m.PD.modvPeakDelay, 4, norm), [0.8606954211, 0.6005918641, 0.5232081821, 2.332801464]) < 1e-4
-            @test relerr(m.Qc.residualRedQc, [0.002509629979, 0.008792330295, 0.00173851556, 0.003847100977]) < 1e-4
-            @test relerr(m.Q.residualRedQ, [0.5537362249, 0.702278633, 0.7473196243, 0.7150268443]) < 1e-4
+            @test relerr(m.Qc.residualRedQc, [0.42384763, 0.3221493389, 0.4044533195, 0.5794773501]) < 1e-4
+            @test relerr(m.Q.residualRedQ, [0.6030359159, 0.7018031743, 0.7074856009, 0.7376396485]) < 1e-4
             # Coda normalization: theoretical diffusion constant (diffusionConstant =
             # "Theoretical"), average Q⁻¹ for every frequency (MuRAT 4.1)
             @test m.Q.estimatedDiffusion ≈ 2.5 ./ 3 ./ [0.12, 0.12, 0.1, 0.1] ./ [0.8, 0.6, 0.4, 0.2]
             @test size(m.Q.averageQ) == (2, 2, 4)
-            @test relerr(m.Q.averageQ[2, 1, :], [0.03144987028, 0.01144261419, 0.00420972948, 0.003638485095]) < 1e-6
-            @test relerr(m.Q.codaConstants[2, :], [0.6322019637, 0.3113702711, 0.1538291319, 0.1096169382]) < 1e-6
+            @test relerr(m.Q.averageQ[2, 1, :], [0.02344091463, 0.01128871417, 0.004278344564, 0.003597293981]) < 1e-6
+            @test relerr(m.Q.codaConstants[2, :], [0.5883537896, 0.3088511406, 0.1538770038, 0.1094717604]) < 1e-6
             # Checkerboard outputs at 12 Hz depend on the FISTA step size, i.e. on the
             # randn stream, which differs between Julia 1.10 and 1.11+ (up to 6e-4)
-            @test relerr(col(m.Qc.modvQc, 7, sum), [0.57022208, 0.371795746, 0.1932173174, 0.1126699752]) < 2e-3
-            @test relerr(col(m.Qc.modvQc, 7, norm), [0.08602181927, 0.04762640071, 0.02570817275, 0.01124510537]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, sum), [1.492967435, 0.9610002145, 0.5262915632, 0.2150793675]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, norm), [0.1556572895, 0.08844724183, 0.04810032766, 0.01808047608]) < 2e-3
+            @test relerr(col(m.Qc.modvQc, 7, sum), [2.29900347, 1.061438722, 0.6821136708, 0.2577257461]) < 2e-3
+            @test relerr(col(m.Qc.modvQc, 7, norm), [0.1555749272, 0.06912653079, 0.04140211339, 0.01550964315]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, sum), [2.612368716, 1.2702115, 0.774083919, 0.2997333205]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, norm), [0.1858049722, 0.08852239441, 0.05006564353, 0.01944270875]) < 2e-3
 
             # Output files; the saved inverse run loads back
             @test isfile(joinpath("MSH", "TXT", "Qc_3_Hz.txt"))

@@ -375,9 +375,10 @@ end
 the measured inverse Qc. Returns `(Qc, misfit, dampValue, lcurve)`.
 Maps the inverse coda quality factor measured on each trace onto the grid
 cells, using the coda sensitivity kernels (Qc⁻¹ of a trace ≈ kernel-weighted
-average of the cell values). Data and matrix rows are multiplied by the weights
-`wQc` of `murat_weight_qc` (|R|² for `"Linearized"`, 1/σ² for `"NonLinear"`, as MuRAT
-4.0 and 4.1.1; 4.1.0 used σ² for `"NonLinear"`).
+average of the cell values). The weights `wQc` of `murat_weight_qc` (|R|² for
+`"Linearized"`, 1/σ² for `"NonLinear"`) weigh the squared residuals: data and matrix
+rows are multiplied by sqrt(wQc) (MuRAT 4.1.2; earlier versions multiplied by wQc,
+so the residuals were weighted by wQc²).
 MATLAB: `Murat_inversionQc.m` of MuRAT 4.1; only `method == "Tikhonov"` is available
 (`"Particle"`, `"Annealing"`, `"Global"` raise an error). MATLAB's lower bound
 min(Qm) and smoothing covariance (`Murat_smoothing`) apply only to those other
@@ -410,8 +411,9 @@ methods; FISTA uses x ≥ 0 and starts from the regionalized model `m0`.
 - `lcurve`: `(rho, eta, reg_param)`.
 """
 function murat_inversion_qc(Ac, Qm, method, iter, wQc, coordPrior, dampValue, smoothValue, D = nothing; rng)
-    # Data weighting: W = diag(wQc) multiplies both G and the data
-    W = Diagonal(wQc)
+    # Data weighting: wQc weighs the squared residuals, so W = diag(sqrt(wQc))
+    # multiplies both G and the data (MuRAT 4.1.2; 4.0–4.1.1 used diag(wQc))
+    W = Diagonal(sqrt.(wQc))
     # Starting model (regionalization): kernel-weighted mean of the data per cell
     m0 = vec(sum(Ac .* Qm, dims = 1)) ./ vec(sum(Ac, dims = 1))
     method == "Tikhonov" ||

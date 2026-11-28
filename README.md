@@ -1,8 +1,8 @@
 # MuRAT.jl
 
 Julia implementation of **MuRAT 4.1** (Multi-Resolution seismic Attenuation
-Tomography, MATLAB, https://github.com/LucaDeSiena/MuRAT, release 4.1.1 of
-2026-11-27): peak-delay, coda attenuation (Qc) and coda-normalization (Q)
+Tomography, MATLAB, https://github.com/LucaDeSiena/MuRAT, release 4.1.2 of
+2026-11-28): peak-delay, coda attenuation (Qc) and coda-normalization (Q)
 tomography from SAC data.
 
 The code follows the MATLAB functions step by step, uses the same input fields,
@@ -327,7 +327,12 @@ differs from 4.0 only where 4.1 changed it (declustering of repeated locations, 
 `"Linearized"` Qc uncertainty and the coda window for `"Travel"`). The 4.1.1 fixes
 (Qc weights and selection, `"Peak"` windows) were ported from the MATLAB 4.1.1 code
 with the same unit tests as MATLAB `Tests/TestQcWeights.m` and
-`Tests/TestPeakLapseTime.m`.
+`Tests/TestPeakLapseTime.m`. The 4.1.2 fixes (`"NonLinear"` uncertainty from the misfit probability density,
+square-root data weights in the Qc inversion) were ported from the MATLAB 4.1.2 code,
+including the follow-up that gives NaN misfits zero probability, and compared with
+MATLAB runs: on Toba (`"Linearized"`) and Mount St. Helens (`"NonLinear"`,
+`fitTresholdLinear = 0`) the retained Qc data are identical at every frequency and the
+Qc model sums agree within 7e-7.
 
 MuRAT.jl was compared with MATLAB MuRAT 4.0 (R2025b) on the three test data sets
 distributed with MuRAT (`sac_MSH`, `sac_Toba`, `sac_Romania`, with the input
