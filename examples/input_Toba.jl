@@ -63,7 +63,7 @@ MuratInput(
     nSubwindows            = 5,
 
     # Qc measurement ("Linearized" or "NonLinear") and fit threshold
-    QcMeasurement          = "NonLinear",
+    QcMeasurement          = "Linearized",
     fitTresholdLinear      = 0,
     # Qc data selection: minimum ray length (km, 0 = all rays); outliers removed around
     # the "mean" (MuRAT: Qc⁻¹ < mean + n std) or the "median" (median ± n·1.4826 MAD),

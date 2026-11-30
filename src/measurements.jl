@@ -261,8 +261,8 @@ and `cor`).
 # Returns
 - `Qc`: inverse coda Q per frequency (0 where the fit fails).
 - `unc`: uncertainty per frequency: `|R|` (R = correlation coefficient of the
-  linear fit; MuRAT 4.0 stored `1/|R|`) for `"Linearized"`, a misfit-based value for
-  `"NonLinear"`; 0 where `Qc` is 0.
+  linear fit; MuRAT 4.0 stored `1/|R|`) for `"Linearized"`, the standard deviation σ
+  of `murat_uncertainty_nonlinear` for `"NonLinear"` (MuRAT 4.1.2); 0 where `Qc` is 0.
 """
 function murat_qc(cf, sp, cStart_all, cEnd_all, tCoda_all, srate, method)
     lcf = length(cf)
@@ -323,13 +323,12 @@ function murat_qc(cf, sp, cStart_all, cEnd_all, tCoda_all, srate, method)
             end
             # Smallest misfit ignoring NaN, as MATLAB min: for large trial values the
             # predictions underflow to 0 (2πf L Qc⁻¹ > ~745) and give 0/0 misfits
-            Emin, idx = findmin(e -> isnan(e) ? oftype(e, Inf) : e, E)
+            _, idx = findmin(e -> isnan(e) ? oftype(e, Inf) : e, E)
             fitQ = QVALUES_NONLINEAR[idx]
             # Best fit at the lower bound of the search counts as no measurement
             if fitQ != minimum(QVALUES_NONLINEAR)
-                mL = mean(L)
                 Qc[i] = fitQ
-                unc[i] = abs(log(Emin / mL^1.5) / (c * mL))
+                unc[i] = murat_uncertainty_nonlinear(QVALUES_NONLINEAR, E, length(dObserved))
             end
         else
             error("Unknown strategy to calculate Qc")
@@ -339,6 +338,37 @@ function murat_qc(cf, sp, cStart_all, cEnd_all, tCoda_all, srate, method)
     unc[Qc .<= 0] .= 0
     Qc[unc .< 0] .= 0
     return Qc, unc
+end
+
+"""
+    murat_uncertainty_nonlinear(QValues, E, nData) -> σ
+
+`Murat_uncertaintyNonLinear` (MuRAT 4.1.2): uncertainty of a `"NonLinear"`
+(grid-search) inverse Qc from the experimental probability density of the misfit.
+The L1 misfit E(q) corresponds to a Laplace likelihood p(q) ∝ exp(-(E(q) - Emin)/b),
+with scale b = Emin/nData (maximum-likelihood estimate). σ is the standard deviation
+of q under p: it grows with the misfit and does not depend on the amplitude scale of
+the data. It is never smaller than the grid step. NaN misfits (predictions that
+underflow to 0) have zero probability. MuRAT 4.0–4.1.1 used
+|log(Emin/t̄^1.5)|/(2πf t̄), which decreased as the misfit grew.
+
+# Arguments
+- `QValues`: trial inverse Qc values (uniform grid).
+- `E`: L1 misfit for each trial value.
+- `nData`: number of data points in the misfit.
+"""
+function murat_uncertainty_nonlinear(QValues, E, nData)
+    q = collect(float.(QValues))
+    e = [isfinite(x) ? float(x) : oftype(float(x), Inf) for x in E]
+    dq = minimum(diff(q))
+    Emin = minimum(e)
+    (!isfinite(Emin) || nData < 1) && return zero(dq)
+    b = Emin / nData
+    b <= 0 && return dq
+    p = exp.(-(e .- Emin) ./ b)
+    p ./= sum(p)
+    qMean = sum(p .* q)
+    return max(sqrt(sum(p .* (q .- qMean) .^ 2)), dq)
 end
 
 """
