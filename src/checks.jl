@@ -79,6 +79,11 @@ function murat_checks(input::MuratInput)
     s = input
     g = m.grid
 
+    # Deprecated settings
+    s.QcMinRayLength > 0 && @warn "QcMinRayLength is deprecated and will be removed in " *
+        "MuRAT.jl 0.3: use minRayLengthQc (m), as in MATLAB MuRAT. QcMinRayLength (km) is " *
+        "still applied, before the mean/median Qc selection; minRayLengthQc is applied after it."
+
     # Output folders
     if isdir(s.label)
         k = 1
