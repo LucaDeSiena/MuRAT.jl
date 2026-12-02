@@ -1,0 +1,44 @@
+{
+  "title": "MuRAT.jl: Multi-Resolution Seismic Attenuation Tomography in Julia",
+  "upload_type": "software",
+  "description": "<p>MuRAT.jl is a Julia implementation of MuRAT (Multi-Resolution Seismic Attenuation Tomography). It measures and images three-dimensional spatial variations of seismic attenuation: direct-wave attenuation via the coda-normalization method, scattering attenuation via the peak-delay method, and absorption via late-time coda attenuation, and it reproduces the results of the MATLAB version.</p>",
+  "creators": [
+    {
+      "name": "Nardoni, Chiara",
+      "orcid": "0000-0003-1195-3547",
+      "affiliation": "University of Bologna; INGV, Osservatorio Vesuviano"
+    },
+    {
+      "name": "De Siena, Luca",
+      "orcid": "0000-0002-3615-5923",
+      "affiliation": "University of Bologna; INGV, Osservatorio Vesuviano; Johannes Gutenberg University Mainz"
+    },
+    {
+      "name": "Kaus, Boris J. P.",
+      "orcid": "0000-0002-0247-8660",
+      "affiliation": "Johannes Gutenberg University Mainz"
+    }
+  ],
+  "license": "MIT",
+  "access_right": "open",
+  "keywords": [
+    "Julia",
+    "seismology",
+    "attenuation tomography",
+    "scattering tomography",
+    "absorption tomography",
+    "coda waves"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "10.5281/zenodo.13996751",
+      "relation": "isDerivedFrom",
+      "resource_type": "software"
+    },
+    {
+      "identifier": "https://github.com/LucaDeSiena/MuRAT",
+      "relation": "isDerivedFrom",
+      "resource_type": "software"
+    }
+  ]
+}
