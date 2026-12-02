@@ -408,8 +408,9 @@ Luca De Siena.
 The test data sets and velocity models in `examples/` are copied from the MuRAT
 repository.
 
-If you use MuRAT.jl, please cite MuRAT (see its `CITATION.cff` and Zenodo DOI)
-together with this Julia implementation.
+If you use MuRAT.jl, please cite this Julia implementation (see
+[`CITATION.cff`](CITATION.cff)) together with MuRAT (see its `CITATION.cff` and
+Zenodo DOI, [10.5281/zenodo.13996751](https://doi.org/10.5281/zenodo.13996751)).
 
 ## How MuRAT.jl was developed
 

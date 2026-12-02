@@ -1,0 +1,39 @@
+cff-version: 1.2.0
+message: "If you use MuRAT.jl, please cite it using the metadata below, together with MuRAT (see references)."
+title: "MuRAT.jl: Multi-Resolution Seismic Attenuation Tomography in Julia"
+version: 0.2.3
+date-released: 2026-12-02
+license: MIT
+repository-code: "https://github.com/LucaDeSiena/MuRAT.jl"
+keywords:
+  - Julia
+  - seismology
+  - attenuation tomography
+  - scattering tomography
+  - absorption tomography
+  - coda waves
+abstract: >-
+  MuRAT.jl is a Julia implementation of MuRAT (Multi-Resolution Seismic Attenuation Tomography). It measures and images three-dimensional spatial variations of seismic attenuation: direct-wave attenuation via the coda-normalization method, scattering attenuation via the peak-delay method, and absorption via late-time coda attenuation, and it reproduces the results of the MATLAB version.
+authors:
+  - family-names: "Nardoni"
+    given-names: "Chiara"
+    orcid: "https://orcid.org/0000-0003-1195-3547"
+    affiliation: "Dipartimento di Fisica e Astronomia \"Augusto Righi\", Alma Mater Studiorum, University of Bologna, Bologna, Italy; Istituto Nazionale di Geofisica e Vulcanologia (INGV), Osservatorio Vesuviano, Napoli, Italy"
+  - family-names: "De Siena"
+    given-names: "Luca"
+    orcid: "https://orcid.org/0000-0002-3615-5923"
+    affiliation: "Dipartimento di Fisica e Astronomia \"Augusto Righi\", Alma Mater Studiorum, University of Bologna, Bologna, Italy; Istituto Nazionale di Geofisica e Vulcanologia (INGV), Osservatorio Vesuviano, Napoli, Italy; Institute of Geosciences, Johannes Gutenberg University Mainz, Mainz, Germany"
+  - family-names: "Kaus"
+    given-names: "Boris J. P."
+    orcid: "https://orcid.org/0000-0002-0247-8660"
+    affiliation: "Institute of Geosciences, Johannes Gutenberg University Mainz, Mainz, Germany"
+references:
+  - type: software
+    title: "MuRAT4: A MATLAB Framework for Multi-Resolution Seismic Attenuation Tomography"
+    doi: 10.5281/zenodo.13996751
+    repository-code: "https://github.com/LucaDeSiena/MuRAT"
+    license: MIT
+    authors:
+      - family-names: "De Siena"
+        given-names: "Luca"
+      - name: "MuRAT authors (see https://github.com/LucaDeSiena/MuRAT/blob/master/AUTHORS.md)"
