@@ -140,7 +140,7 @@ Fields that exist only in the Julia version (all optional):
 | `velocityFolder` | `"velocity_models"` | folder of the velocity model file |
 | `kernelType` | `"differential"` | `"differential"`: kernel at the coda start minus kernel at the coda end (as MuRAT 4.0); `"middle"`: one kernel at the middle of the coda window; `"average"`: mean of the kernels at the centres of `nSubwindows` equal subwindows of the coda window |
 | `nSubwindows` | `5` | number of subwindows for `kernelType = "average"` |
-| `QcMinRayLength` | `0` | minimum ray length (km) of the data used for Qc (0 = all), applied before the mean/median selection; the MATLAB fields `minRayLengthQc`/`maxRayLengthQc` (m, MuRAT 4.2) are applied after it |
+| `QcMinRayLength` | `0` | **deprecated** (removed in 0.3; a nonzero value gives a warning): use `minRayLengthQc`. Minimum ray length (km) of the data used for Qc, applied before the mean/median selection; `minRayLengthQc`/`maxRayLengthQc` (m, as MATLAB) are applied after it |
 | `QcSelectionCentre` | `"mean"` | Qc outlier selection for `"Linearized"`: `"mean"` keeps Qc⁻¹ < mean + n std (as MATLAB); `"median"` keeps Qc⁻¹ within median ± n · 1.4826 MAD (robust to outliers) |
 | `QcSelectionNStd` | `2` | n, width of the Qc selection in standard deviations |
 | `plotInterpolation` | `3` | refinement factor of the result and checkerboard maps (1 = flat cells on the grid) |

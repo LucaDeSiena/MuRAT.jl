@@ -38,7 +38,9 @@ Fields without a default are mandatory keywords.
   equal subwindows of the coda window; `nSubwindows`, default 5);
   `QcMeasurement`: `"Linearized"` or `"NonLinear"`; `fitTresholdLinear`: threshold
   on the Qc uncertainty used to retain Qc measurements (`Murat_retainQc`).
-- `QcMinRayLength`: minimum ray length (km) of the data used for Qc (default 0).
+- `QcMinRayLength`: **deprecated** (removed in MuRAT.jl 0.3), use `minRayLengthQc`.
+  Minimum ray length (km) of the data used for Qc (default 0), applied before the
+  mean/median selection.
 - `minRayLengthQc`, `maxRayLengthQc`: ray-length limits (m) of the data used for Qc,
   applied after the Qc selection as in `Murat_selection.m` (MuRAT 4.2; defaults 0 and
   `Inf`: no limit). Data outside them are also left out of Q, which only uses data
@@ -127,7 +129,8 @@ Base.@kwdef mutable struct MuratInput
     nSubwindows::Int = 5
     QcMeasurement::String
     fitTresholdLinear::Float64
-    # Qc data selection: minimum ray length (km, 0 = all), outlier selection centred on
+    # Qc data selection: minimum ray length (km, 0 = all; deprecated, use
+    # minRayLengthQc), outlier selection centred on
     # the "mean" (MuRAT: Qc⁻¹ < mean + n std) or the "median" (median ± n·1.4826 MAD)
     QcMinRayLength::Float64 = 0
     QcSelectionCentre::String = "mean"

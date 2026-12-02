@@ -989,6 +989,13 @@ using Random
             @test isfile(joinpath("MSH_old1", "temp", "Murat_inverse.jld2"))
             @test isdir("MSH_old2") && isdir("MSH")
 
+            # QcMinRayLength is deprecated: a nonzero value gives a warning
+            label0 = input.label
+            input.QcMinRayLength, input.label = 10, "depr"
+            @test_logs (:warn, r"QcMinRayLength is deprecated") match_mode = :any murat_checks(input)
+            input.QcMinRayLength, input.label = 0, label0
+            rm("depr"; recursive = true)
+
             # Ray matrices are stored sparse
             @test m.PD.inversionMatrixPeakDelay isa MuRAT.SparseMatrixCSC
             @test m.Q.inversionMatrixQ isa MuRAT.SparseMatrixCSC
