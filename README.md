@@ -296,8 +296,8 @@ Made with Makie; same content as MATLAB, different layout:
 To reproduce the MATLAB results, these details are kept as they are: MATLAB's
 colon operator (`a:d:b`) and `round` (halves away from zero); the ray-cell
 assignment in `Murat_segments` (sub-segments go to the cell after the one
-containing their midpoint, and only ray points with positive x and y are used);
-the units of the second branch of `Murat_traveling`; the L-curve without the
+containing their midpoint, and only ray points with positive x and y are used); the
+L-curve without the
 residual outside the range of the matrix (MATLAB passes the full `U` of the
 SVD); the declustering grid (latitude and longitude steps follow the original code); only
 the first column of the first Paasschens sample is corrected.
@@ -341,9 +341,17 @@ Qc model sums agree within 7e-7.
 The changes of MATLAB PR #82 (MuRAT 4.2 dev: hit counts of Qc and Q, Qc ray-length
 limits `minRayLengthQc`/`maxRayLengthQc`, `Q_inter`/`Q_not_inter` `.mat` files, removal
 of empty output folders) were compared with MATLAB master a43bfb7: the Qc hit counts are
-identical cell by cell on Mount St. Helens and Toba. The Q and peak-delay hit counts
-differ by about 1 in 20-30 cells, because the ray-tracing fixes of MATLAB 4.1.1
-(`Murat_tracing`, `Murat_traveling`, `Murat_cornering`) are not ported yet.
+identical cell by cell on Mount St. Helens and Toba.
+The ray-tracing fixes of MATLAB 4.1.1 (`Murat_cornering`: points on the grid edges;
+`Murat_velocity`/`Murat_veldicity`: velocity extended continuously outside the grid;
+`Murat_traveling`: travel times in ms in both branches; `Murat_tracing`: tolerance in
+ms, warning instead of an error at the point limit, travel times on the final ray) were
+ported with the Julia version of `Tests/TestRayTracing.m` and compared with MATLAB
+master a43bfb7. On Toba (1D model) the peak-delay models agree to 1e-14 and the
+peak-delay, Qc and Q hit counts are identical; the Q models correlate ≥ 0.99997
+(they differed by up to 0.6% in correlation before the port). On Mount St. Helens the
+crossed cells, retained data and coda constants are the same as MATLAB (within 1e-6);
+a few cells differ because of the 3D-model triangulation (see below).
 
 MuRAT.jl was compared with MATLAB MuRAT 4.0 (R2025b) on the three test data sets
 distributed with MuRAT (`sac_MSH`, `sac_Toba`, `sac_Romania`, with the input
