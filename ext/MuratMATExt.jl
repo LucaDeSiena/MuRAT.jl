@@ -152,7 +152,7 @@ end
     MuRAT.murat_matfiles(m::Murat)
 
 Writes `<label>/matfiles/*.mat` as `Murat_plot.m` (per frequency: `PD_inter`,
-`PD_not_inter`, `Qc_inter`, `Qc_not_inter`, `Q`, `hitmap`, `Qc_check_in`,
+`PD_not_inter`, `Qc_inter`, `Qc_not_inter`, `Q_inter`, `Q_not_inter`, `hitmap`, `Qc_check_in`,
 `Qc_check_out`, with the MATLAB variable names) and `<label>/Murat_summary.mat`
 (variable `Murat`: the run without its largest arrays, listed in
 `Murat.skippedFields`).
@@ -198,7 +198,10 @@ function MuRAT.murat_matfiles(m::Murat)
         save("Qc_inter_$(fc)_Hz.mat", "Xi" => Xi, "Yi" => Yi, "Zi" => Zi, "qc_inter" => qc_inter)
         save("Qc_not_inter_$(fc)_Hz.mat", "X" => X, "Y" => Y, "Z" => Z, "mQc" => mQc)
 
-        save("Q_$(fc)_Hz.mat", "X" => X, "Y" => Y, "Z" => Z, "mQ" => mQ)
+        # MuRAT 4.2: Q_inter/Q_not_inter replace Q_<f>_Hz.mat, as for PD and Qc
+        Xi, Yi, Zi, q_inter = interpolated(x, y, z, mQ, divi)
+        save("Q_inter_$(fc)_Hz.mat", "Xi" => Xi, "Yi" => Yi, "Zi" => Zi, "q_inter" => q_inter)
+        save("Q_not_inter_$(fc)_Hz.mat", "X" => X, "Y" => Y, "Z" => Z, "mQ" => mQ)
 
         # Hit map: grid nodes, peak-delay ray count, retained events/stations
         save("hitmap_$(fc)_Hz.mat", "CoordGrid" => g.DDcoordinates,

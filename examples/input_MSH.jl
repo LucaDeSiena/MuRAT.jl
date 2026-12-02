@@ -48,6 +48,9 @@ MuratInput(
     codaWindow             = 10,
     mintravel              = 0.2,
     maxtravel              = 13,
+    # Ray-length limits (m) of the Qc data, also left out of Q (0 and Inf: all data)
+    minRayLengthQc         = 0,
+    maxRayLengthQc         = Inf,
 
     # Kernels: albedo and inverse extinction length per frequency
     albedo                 = [0.8, 0.6, 0.4, 0.2],
