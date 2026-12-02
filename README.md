@@ -140,7 +140,7 @@ Fields that exist only in the Julia version (all optional):
 | `velocityFolder` | `"velocity_models"` | folder of the velocity model file |
 | `kernelType` | `"differential"` | `"differential"`: kernel at the coda start minus kernel at the coda end (as MuRAT 4.0); `"middle"`: one kernel at the middle of the coda window; `"average"`: mean of the kernels at the centres of `nSubwindows` equal subwindows of the coda window |
 | `nSubwindows` | `5` | number of subwindows for `kernelType = "average"` |
-| `QcMinRayLength` | `0` | minimum ray length (km) of the data used for Qc (0 = all) |
+| `QcMinRayLength` | `0` | minimum ray length (km) of the data used for Qc (0 = all), applied before the mean/median selection; the MATLAB fields `minRayLengthQc`/`maxRayLengthQc` (m, MuRAT 4.2) are applied after it |
 | `QcSelectionCentre` | `"mean"` | Qc outlier selection for `"Linearized"`: `"mean"` keeps Qc⁻¹ < mean + n std (as MATLAB); `"median"` keeps Qc⁻¹ within median ± n · 1.4826 MAD (robust to outliers) |
 | `QcSelectionNStd` | `2` | n, width of the Qc selection in standard deviations |
 | `plotInterpolation` | `3` | refinement factor of the result and checkerboard maps (1 = flat cells on the grid) |
@@ -190,6 +190,8 @@ Inside the `label` folder:
 
 - `TXT/peakdelay_<f>_Hz.txt`, `TXT/Qc_<f>_Hz.txt`, `TXT/Q_<f>_Hz.txt`: same
   columns as MATLAB (model, hit count, checkerboard and spike input and output);
+  for Qc the hit count is the number of coda kernels whose sensitivity covers the
+  cell, so it is much larger than for Q (both filled since MuRAT 4.2);
 - `Results/MuRAT_<f>_Hz.vts`: all models and tests for ParaView, on the nodes of the
   inversion grid (not interpolated); with `paraviewInterpolation = true` also
   `Results/MuRAT_<f>_Hz_interp.vts`, interpolated on a grid 5 times finer;
@@ -203,10 +205,13 @@ Inside the `label` folder:
   `temp/Murat_inverse_damp_<value>.jld2` per run;
 - figures (PNG) in `Rays`, `Tests`, `Results`, `Checkerboard`, `Spike` and
   `Kernels`, with `using CairoMakie`;
+- empty output folders are removed at the end of the run (as MATLAB MuRAT 4.2,
+  `murat_remove_empty_folders`); `murat_inversion` and `murat_plot` recreate them;
 - with `SaveMatFiles = 1` and `using MAT`:
   - `matfiles/*.mat`: per frequency `PD_inter`, `PD_not_inter`, `Qc_inter`,
-    `Qc_not_inter`, `Q`, `hitmap`, `Qc_check_in`, `Qc_check_out`, with the file
-    and variable names of `Murat_plot.m`;
+    `Qc_not_inter`, `Q_inter`, `Q_not_inter`, `hitmap`, `Qc_check_in`,
+    `Qc_check_out`, with the file and variable names of `Murat_plot.m` (since
+    MuRAT 4.2, `Q_inter`/`Q_not_inter` replace `Q_<f>_Hz.mat`);
   - `Murat_summary.mat`: the `Murat` structure (variable `Murat`) without its
     largest arrays (inversion matrices, ray paths), whose names are listed in
     `Murat.skippedFields`.
@@ -333,6 +338,12 @@ including the follow-up that gives NaN misfits zero probability, and compared wi
 MATLAB runs: on Toba (`"Linearized"`) and Mount St. Helens (`"NonLinear"`,
 `fitTresholdLinear = 0`) the retained Qc data are identical at every frequency and the
 Qc model sums agree within 7e-7.
+The changes of MATLAB PR #82 (MuRAT 4.2 dev: hit counts of Qc and Q, Qc ray-length
+limits `minRayLengthQc`/`maxRayLengthQc`, `Q_inter`/`Q_not_inter` `.mat` files, removal
+of empty output folders) were compared with MATLAB master a43bfb7: the Qc hit counts are
+identical cell by cell on Mount St. Helens and Toba. The Q and peak-delay hit counts
+differ by about 1 in 20-30 cells, because the ray-tracing fixes of MATLAB 4.1.1
+(`Murat_tracing`, `Murat_traveling`, `Murat_cornering`) are not ported yet.
 
 MuRAT.jl was compared with MATLAB MuRAT 4.0 (R2025b) on the three test data sets
 distributed with MuRAT (`sac_MSH`, `sac_Toba`, `sac_Romania`, with the input

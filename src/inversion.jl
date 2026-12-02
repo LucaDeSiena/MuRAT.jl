@@ -693,11 +693,14 @@ start comes from `seed`.
   average Q (`m.Q.averageQ`, 2 × 2 × nFreq, see `murat_lsqlin_qmean`) and diffusion
   constant (`m.Q.estimatedDiffusion`, nFreq). Columns of
   `modv*[:, :, f]`: 1-3 lon, lat, altitude (m); 4 model (peak-delay
-  variation, inverse Qc or inverse Q); 5 hit count (peak delay only, zero
-  for Qc and Q); 6-7 checkerboard input/output; 8-9 spike input/output.
+  variation, inverse Qc or inverse Q); 5 hit count (peak delay: rays crossing the
+  cell; Qc: coda kernels whose sensitivity covers the cell, so much larger than for
+  Q; Q: rays crossing the cell; MuRAT 4.2, zero for Qc and Q before); 6-7 checkerboard input/output; 8-9 spike input/output.
 """
 function murat_inversion(m::Murat; seed = 0)
     s = m.input
+    # Output folders removed at the end of an earlier run when empty (MuRAT 4.2)
+    make_output_folders(s.label)
     g = m.grid
     rng = Random.MersenneTwister(seed)
     cf = s.centralFrequency
@@ -734,7 +737,7 @@ function murat_inversion(m::Murat; seed = 0)
     nFreq = size(rcPD, 2)
 
     # Output models: modvPD columns [lon lat alt ΔlogPD hitCount]; modvQc and
-    # modvQ columns [lon lat alt model hitC(0) checkIn checkOut spikeIn spikeOut]
+    # modvQ columns [lon lat alt model hitC checkIn checkOut spikeIn spikeOut]
     modvPD = zeros(nxyz, 5, nFreq)
     modvQc = zeros(nxyz, 9, nFreq)
     modvQ = zeros(nxyz, 9, nFreq)
@@ -794,6 +797,8 @@ function murat_inversion(m::Murat; seed = 0)
                                                 wQc_k, coordQc, valueat(s.dampingValueQc, k),
                                                 valueat(s.smoothingValueQc, k), DQc_k; rng = rng)
         modvQc[rcqc, 4, k] .= sol
+        # Hit count: data with nonzero sensitivity in the cell (MuRAT 4.2)
+        modvQc[rcqc, 5, k] .= vec(count(!iszero, Ac_k; dims = 1))
         residualQc[k] = fval
         # L-curves of this frequency, by inversion (MuRAT 4.1 keeps those of the
         # synthetic tests apart; 4.0 overwrote the data ones with them)
@@ -839,6 +844,7 @@ function murat_inversion(m::Murat; seed = 0)
                                                  valueat(s.dampingValueQ, k),
                                                  valueat(s.smoothingValueQ, k), DQ_k; rng = rng)
         modvQ[rcq, 4, k] .= solQ
+        modvQ[rcq, 5, k] .= vec(count(!iszero, A_k; dims = 1))
         residualQ[k] = fvalQ
         lcs["Q"] = lcQ
         @printf("Q relative misfit reduction at %gHz is: %.4f\n", cf_k, fvalQ)

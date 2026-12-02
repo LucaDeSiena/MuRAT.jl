@@ -793,7 +793,30 @@ using Random
 
     # Reference values generated with this version of MuRAT.jl (MuRAT 4.1.2 port) on
     # Julia 1.11.9; the run writes its output folder MSH into a temporary directory
+    @testset "empty output folders (MuRAT 4.2)" begin
+        root = joinpath(mktempdir(), "run")
+        mkpath(joinpath(root, "Spike", "Qc")); mkpath(joinpath(root, "Spike", "Q"))
+        mkpath(joinpath(root, "Results", "Q")); mkpath(joinpath(root, "Results", "Qc"))
+        touch(joinpath(root, "Results", "Qc", "a.png"))
+        removed = redirect_stdout(() -> murat_remove_empty_folders(root), devnull)
+        @test length(removed) == 4
+        @test !isdir(joinpath(root, "Spike")) && !isdir(joinpath(root, "Results", "Q"))
+        @test isfile(joinpath(root, "Results", "Qc", "a.png"))
+        # The root is kept even when it ends up empty
+        rm(joinpath(root, "Results"); recursive = true)
+        @test isempty(murat_remove_empty_folders(root)) && isdir(root)
+        # make_output_folders recreates them
+        MuRAT.make_output_folders(root)
+        @test all(f -> isdir(joinpath(root, f)), MuRAT.OUTPUT_FOLDERS)
+    end
+
     @testset "Mount St. Helens example (regression)" begin
+        # Sums of the hit counts (column 5) of TXT/Qc_<f>_Hz.txt: same as MATLAB MuRAT
+        # master a43bfb7 (4.2 dev), cell by cell. Q: Julia values; MATLAB gives
+        # [700, 1012, 1519, 1692] (±1 in 17-30 cells) because the ray-tracing fixes of
+        # MATLAB 4.1.1 are not ported yet, so the ray matrices differ slightly
+        MSH_HITC_QC = [31916, 37926, 38549, 41708]
+        MSH_HITC_Q = [701, 1012, 1519, 1692]
         cd(mktempdir()) do
             input = include(joinpath(pkgdir(MuRAT), "examples", "input_MSH.jl"))
             # The example data have no origin and S times (expected warnings)
@@ -847,6 +870,29 @@ using Random
             @test relerr(col(m.Qc.modvQc, 7, norm), [0.1555749272, 0.06912653079, 0.04140211339, 0.01550964315]) < 2e-3
             @test relerr(col(m.Q.modvQ, 7, sum), [2.612368716, 1.2702115, 0.774083919, 0.2997333205]) < 2e-3
             @test relerr(col(m.Q.modvQ, 7, norm), [0.1858049722, 0.08852239441, 0.05006564353, 0.01944270875]) < 2e-3
+
+            # Hit counts of Qc and Q (MuRAT 4.2; zero before): data with nonzero
+            # sensitivity in a cell; for Qc every crossed cell has at least one
+            for k in 1:4
+                @test (m.Qc.modvQc[:, 5, k] .> 0) == m.Qc.raysQc[:, k]
+                @test all(m.Q.modvQ[.!m.Q.raysQ[:, k], 5, k] .== 0)
+                @test 0 < count(>(0), m.Q.modvQ[:, 5, k]) <= count(m.Q.raysQ[:, k])
+            end
+            @test col(m.Qc.modvQc, 5, sum) == MSH_HITC_QC
+            @test col(m.Q.modvQ, 5, sum) == MSH_HITC_Q
+
+            # Qc ray-length limits (m, MuRAT 4.2): data outside them are left out of Qc
+            mr = deepcopy(m)
+            L = median(mr.rays.totalLengthRay)
+            mr.input.maxRayLengthQc = L
+            Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+                redirect_stdout(() -> murat_selection(mr), devnull)
+            end
+            # (no subset test: declustering, after the cut, may then keep other data)
+            @test sum(mr.Qc.retainQc) < sum(m.Qc.retainQc)
+            @test all(mr.rays.totalLengthRay[vec(any(mr.Qc.retainQc; dims = 2))] .<= L)
+            # Empty output folders are removed at the end of the run
+            @test !isdir(joinpath("MSH", "Spike", "Qc")) || !isempty(readdir(joinpath("MSH", "Spike", "Qc")))
 
             # Output files; the saved inverse run loads back
             @test isfile(joinpath("MSH", "TXT", "Qc_3_Hz.txt"))

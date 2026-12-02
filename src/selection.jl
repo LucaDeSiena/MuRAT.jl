@@ -414,6 +414,8 @@ function murat_selection(m::Murat)
         rQc = murat_retain_qc(fT, Qm[:, i], RZZ[:, i], QcM; rayLength = luntot,
                               minRayLength = s.QcMinRayLength, centre = s.QcSelectionCentre,
                               nStd = s.QcSelectionNStd)
+        # Ray-length limits for Qc (m), after the Qc selection as Murat_selection.m (MuRAT 4.2)
+        rQc = rQc .& (s.minRayLengthQc .<= luntot .<= s.maxRayLengthQc)
         if Declust !== nothing
             keep = murat_declustering(s.origin, s.ending, g.x, g.y, g.z,
                                       murat_weight_qc(RZZ[:, i], QcM), locationsDeg, Declust)

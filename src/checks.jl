@@ -8,6 +8,48 @@ const OUTPUT_FOLDERS = ["", "Rays", "Kernels", "Tests", "Tests/PeakDelay", "Test
     "Checkerboard/PD", "Checkerboard/Q", "Spike", "Spike/Qc", "Spike/Q", "TXT", "temp"]
 
 """
+    make_output_folders(label)
+
+Creates the output folders of a run (`OUTPUT_FOLDERS`) that do not exist yet.
+MATLAB: the `mkdir` calls of `Murat_checks.m` and, since MuRAT 4.2, of `Murat_plot.m`,
+which recreates them when it is called again on a run whose empty folders were removed.
+"""
+make_output_folders(label) = foreach(f -> mkpath(joinpath(label, f)), OUTPUT_FOLDERS)
+
+"""
+    murat_remove_empty_folders(root) -> removed
+
+Removes every empty sub-folder of `root`, bottom-up: a folder that only contains
+empty folders is removed as well. `root` itself is never removed.
+MATLAB: `Murat_removeEmptyFolders.m` (MuRAT 4.2), called at the end of each run.
+
+# Returns
+- `removed`: paths of the removed folders.
+"""
+function murat_remove_empty_folders(root::AbstractString)
+    removed = String[]
+    isdir(root) || return removed
+    for name in readdir(root)
+        p = joinpath(root, name)
+        isdir(p) && !islink(p) && remove_if_empty!(removed, p)
+    end
+    isempty(removed) || println("Removed $(length(removed)) empty folder(s) in \"$root\"")
+    return removed
+end
+
+function remove_if_empty!(removed, folder)
+    for name in readdir(folder)
+        p = joinpath(folder, name)
+        isdir(p) && !islink(p) && remove_if_empty!(removed, p)
+    end
+    if isempty(readdir(folder))
+        rm(folder)
+        push!(removed, folder)
+    end
+    return removed
+end
+
+"""
     murat_checks(input) -> Murat
 
 `Murat_checks`: prepares the output folders, reads and checks the SAC
@@ -48,9 +90,7 @@ function murat_checks(input::MuratInput)
         mv(s.label, old)
         @info "Folder \"$(s.label)\" found: moved to \"$old\""
     end
-    for f in OUTPUT_FOLDERS
-        mkpath(joinpath(s.label, f))
-    end
+    make_output_folders(s.label)
 
     # Header times
     g.originTime = s.originTime === nothing ? "o" : s.originTime

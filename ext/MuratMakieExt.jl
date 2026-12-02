@@ -485,6 +485,8 @@ panels (depth positive down) instead of interpolated 3D slices.
 """
 function MuRAT.murat_plot(m::Murat; topo = nothing)
     s, g = m.input, m.grid
+    # The folders may have been removed at the end of the run when they were empty
+    MuRAT.make_output_folders(s.label)
     topo = MuRAT.input_topography(s, topo)
     cf = s.centralFrequency
     evst = m.rays.locationsDeg

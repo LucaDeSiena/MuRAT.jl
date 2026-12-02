@@ -39,6 +39,10 @@ Fields without a default are mandatory keywords.
   `QcMeasurement`: `"Linearized"` or `"NonLinear"`; `fitTresholdLinear`: threshold
   on the Qc uncertainty used to retain Qc measurements (`Murat_retainQc`).
 - `QcMinRayLength`: minimum ray length (km) of the data used for Qc (default 0).
+- `minRayLengthQc`, `maxRayLengthQc`: ray-length limits (m) of the data used for Qc,
+  applied after the Qc selection as in `Murat_selection.m` (MuRAT 4.2; defaults 0 and
+  `Inf`: no limit). Data outside them are also left out of Q, which only uses data
+  retained for Qc.
   `QcSelectionCentre`: `"mean"` (default, MuRAT: keep Qc⁻¹ < mean + n std) or
   `"median"` (keep Qc⁻¹ within median ± n · 1.4826 MAD, robust to outliers);
   `QcSelectionNStd`: n (default 2). The mean/median selection is used only with
@@ -128,6 +132,9 @@ Base.@kwdef mutable struct MuratInput
     QcMinRayLength::Float64 = 0
     QcSelectionCentre::String = "mean"
     QcSelectionNStd::Float64 = 2
+    # Qc ray-length limits (m) as MATLAB Murat.input.minRayLengthQc/maxRayLengthQc (MuRAT 4.2)
+    minRayLengthQc::Float64 = 0
+    maxRayLengthQc::Float64 = Inf
     # Grid
     origin::Vector{Float64}
     ending::Vector{Float64}

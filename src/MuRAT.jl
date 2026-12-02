@@ -30,7 +30,7 @@ using WriteVTK
 export MuratInput, Murat, run_murat
 export murat_checks, murat_data, murat_selection, murat_inversion, murat_summary
 export murat_paraview, murat_save, murat_save_inversion, murat_load, murat_plot, murat_matfiles
-export murat_damping_runs, murat_topography
+export murat_damping_runs, murat_topography, murat_remove_empty_folders
 export read_sac, murat_envelope, murat_kernels, murat_coda_matrix, murat_rays
 
 include("utils.jl")
@@ -235,6 +235,8 @@ function run_murat(input::MuratInput; plots::Bool = true, topo = nothing)
             @info "Figures skipped: run `using CairoMakie` before run_murat to create them."
         end
     end
+    # End of the run: remove the empty output folders (MATLAB Murat_plot, MuRAT 4.2)
+    murat_remove_empty_folders(m.input.label)
     @printf("Total time: %.2f s\n", time() - t0)
     return m
 end
@@ -341,9 +343,7 @@ function murat_damping_runs(m::Murat, baseLabel = m.input.label; plots::Bool = t
         mi.input.label = folders[i]
         mi.input.dampingValueQc = fill(Float64(v), nF)
         mi.input.dampingValueQ = fill(Float64(v), nF)
-        for f in OUTPUT_FOLDERS
-            mkpath(joinpath(folders[i], f))
-        end
+        make_output_folders(folders[i])
         # Copy only the data-stage diagnostics, not earlier inversion results
         if folders[i] != sourceLabel
             for d in ("Kernels", "Rays", "Tests")
@@ -369,6 +369,9 @@ function murat_damping_runs(m::Murat, baseLabel = m.input.label; plots::Bool = t
             plots && hasmethod(murat_plot, Tuple{Murat}) && murat_plot(mi; topo = topo)
         end
         @printf("Plotting completed (%.2f s)\n", tPlot)
+        # Empty output folders of this run (MuRAT 4.2); the data-stage folders of the
+        # first run are copied to the later ones only when not empty
+        murat_remove_empty_folders(folders[i])
         push!(runs, (runName = names[i], label = folders[i], dampingValueQc = mi.input.dampingValueQc,
                      dampingValueQ = mi.input.dampingValueQ, cacheFile = cacheFile,
                      inversionSeconds = tInv, plottingSeconds = tPlot))
