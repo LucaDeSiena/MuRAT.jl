@@ -1,6 +1,6 @@
 name = "MuRAT"
 uuid = "5f0c2a9e-8f1d-4b7a-9c3e-2d6b1a4e7f10"
-version = "0.2.1"
+version = "0.2.2"
 authors = ["Chiara Nardoni", "Luca De Siena", "Boris Kaus"]
 
 [deps]

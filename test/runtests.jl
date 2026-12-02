@@ -245,7 +245,9 @@ using Random
             @test MuRAT.murat_velocity(p..., grid, pl) ≈ lin(p...)
             @test collect(MuRAT.murat_veldicity(p..., grid, pl)) ≈ [2e-4, -1e-4, -3e-4]
         end
-        @test MuRAT.murat_veldicity(6000.0, 0.0, 0.0, grid, pl) == (0.0, 0.0, 0.0)   # outside
+        # Outside the grid (MuRAT 4.1.1): gradient on the nearest face, zero along x
+        @test collect(MuRAT.murat_veldicity(6000.0, 0.0, 0.0, grid, pl)) ≈ [0, -1e-4, -3e-4]
+        @test MuRAT.murat_velocity(6000.0, 0.0, 0.0, grid, pl) ≈ lin(5000.0, 0.0, 0.0)
 
         # Matrix rows: inversion grid = propagation grid (as with a 1D model)
         modv = hcat(MuRAT.unfold_xyz(x, y, z), fill(5.0, length(x) * length(y) * length(z)))
@@ -260,6 +262,49 @@ using Random
         cell = findfirst(r -> r[1] == 1000 && r[2] == 1000 && r[3] == -1000, eachrow(modv))
         Apd1, _, l1, _, _ = murat_rays(modv, grid, pvel, vcat(a, b))
         @test findall(>(0), Apd1) == [cell + 1] && l1 ≈ norm(b .- a)
+    end
+
+    @testset "ray tracing at the grid edges (MuRAT 4.1.1, Tests/TestRayTracing.m)" begin
+        g = (x = collect(0.0:100:2000), y = collect(0.0:100:1500), z = collect(1000.0:-100:-2000))
+        # pvel[j, i, k] in km/s, faster with depth
+        pvel = [1.5 + 0.001 * (1000 - zk) for yj in g.y, xi in g.x, zk in g.z]
+        # Velocity and gradient on every grid edge (points on the first/last nodes)
+        corners = ([g.x[1], g.y[1], g.z[1]], [g.x[end], g.y[end], g.z[end]],
+                   [g.x[1], g.y[end], g.z[1]], [g.x[end], g.y[1], g.z[end]])
+        for c in corners
+            @test MuRAT.murat_velocity(c..., g, pvel) ≈ 1.5 + 0.001 * (1000 - c[3]) atol = 1e-12
+            @test collect(MuRAT.murat_veldicity(c..., g, pvel)) ≈ [0, 0, -0.001] atol = 1e-12
+        end
+        # Continuous outside the grid, no gradient across the face
+        @test MuRAT.murat_velocity(500.0, 700.0, -2500.0, g, pvel) ≈
+              MuRAT.murat_velocity(500.0, 700.0, -2000.0, g, pvel) atol = 1e-12
+        @test MuRAT.murat_velocity(-300.0, 700.0, -350.0, g, pvel) ≈ 1.5 + 0.001 * 1350 atol = 1e-12
+        @test collect(MuRAT.murat_veldicity(500.0, 700.0, -2500.0, g, pvel)) ≈ [0, 0, 0] atol = 1e-12
+        # A point on a node belongs to the cell that starts there; the last node to the last cell
+        @test MuRAT.murat_cornering(0.0, 0.0, 1000.0, g) == (1, 1, 1, 0)
+        @test MuRAT.murat_cornering(100.0, 200.0, 700.0, g) == (2, 3, 4, 0)
+        @test MuRAT.murat_cornering(2000.0, 1500.0, -2000.0, g) == (20, 15, 30, 0)
+        # Homogeneous model, corner to corner: straight ray, travel time in s
+        ph = fill(2.0, length(g.y), length(g.x), length(g.z))
+        ray = [g.x[1] g.x[end]; g.y[1] g.y[end]; g.z[1] g.z[end]]
+        rma = MuRAT.murat_tracing(ray, g, ph)
+        @test rma[end, 5] ≈ norm(ray[:, 2] .- ray[:, 1]) / 2000 rtol = 1e-9
+        @test rma[[1, end], 2:4] ≈ permutedims(ray) atol = 1e-9
+        # Rays from and to the grid edges: travel times between the extreme velocities,
+        # never zero, increasing along the ray
+        srcs = ([g.x[1], g.y[1], g.z[end]], [g.x[1], 800.0, g.z[end]],
+                [1000.0, g.y[1], g.z[end]], [g.x[end], g.y[end], -1000.0])
+        recs = ([g.x[end], g.y[1], g.z[1]], [g.x[1], g.y[end], g.z[1]])
+        for s in srcs, r in recs
+            rma = MuRAT.murat_tracing(hcat(s, r), g, pvel)
+            d = norm(r .- s)
+            @test d / 3500 < rma[end, 5] < d / 1500
+            @test issorted(rma[:, 5])
+        end
+        # Long first segment (> 5 cells): the long branch of murat_traveling, also in ms
+        xs, ys, zs = [0.0, 1900.0], [0.0, 0.0], [0.0, 0.0]
+        v = MuRAT.murat_velocity.(xs, ys, zs, Ref(g), Ref(ph))
+        @test MuRAT.murat_traveling(xs, ys, zs, g, v, ph)[2] ≈ 1900 / 2.0
     end
 
     @testset "coda kernels" begin
@@ -813,8 +858,8 @@ using Random
     @testset "Mount St. Helens example (regression)" begin
         # Sums of the hit counts (column 5) of TXT/Qc_<f>_Hz.txt: same as MATLAB MuRAT
         # master a43bfb7 (4.2 dev), cell by cell. Q: Julia values; MATLAB gives
-        # [700, 1012, 1519, 1692] (±1 in 17-30 cells) because the ray-tracing fixes of
-        # MATLAB 4.1.1 are not ported yet, so the ray matrices differ slightly
+        # [700, 1012, 1519, 1692] (one cell differs at 3 Hz: the Delaunay triangulation of
+        # the 3D velocity model is not unique, see the README)
         MSH_HITC_QC = [31916, 37926, 38549, 41708]
         MSH_HITC_Q = [701, 1012, 1519, 1692]
         cd(mktempdir()) do
@@ -836,15 +881,17 @@ using Random
             # [162, 264, 248, 255]; 4.1.0: [145, 247, 228, 234])
             @test sumk(m.Qc.retainQc) == [271, 263, 248, 254]
             @test sumk(m.Q.retainQ) == [143, 202, 242, 238]
-            @test sumk(m.PD.raysPeakDelay) == [169, 168, 167, 165]
+            # Crossed cells as MATLAB master (with the MuRAT 4.1.1 ray tracing)
+            @test sumk(m.PD.raysPeakDelay) == [169, 169, 168, 166]
             @test sumk(m.Qc.raysQc) == [527, 562, 578, 587]
-            @test sumk(m.Q.raysQ) == [139, 159, 165, 166]
+            @test sumk(m.Q.raysQ) == [140, 159, 166, 166]
             @test size(m.Qc.modvQc) == size(m.Q.modvQ) == (720, 9, 4)
             @test size(m.PD.modvPeakDelay) == (720, 5, 4)
             @test relerr([sum(m.Qc.inverseQc[m.Qc.retainQc[:, k], k]) for k in 1:4],
                          [1.90525, 1.06774, 0.34653, 0.20554]) < 1e-6
-            @test sum(m.rays.totalLengthRay) ≈ 7.3918258021e6 rtol = 1e-6
-            @test sum(m.PD.inversionMatrixPeakDelay) ≈ 7391.8258021 rtol = 1e-6
+            # MATLAB master: 7.388012180e6 m (3D model: the triangulation differs)
+            @test sum(m.rays.totalLengthRay) ≈ 7.3879563549e6 rtol = 1e-6
+            @test sum(m.PD.inversionMatrixPeakDelay) ≈ 7387.9563549 rtol = 1e-6
             @test relerr(m.PD.fitrobust, [0.3208804066 0.5927370014 0.6183381918 0.6384875599;
                                           0.3269452372 0.09979159832 0.06098681161 0.03825904072]) < 1e-6
 
@@ -852,24 +899,24 @@ using Random
             # retained data: 1.39752498, 0.5885368874, 0.3130299463, 0.1729528865)
             @test relerr(col(m.Qc.modvQc, 4, sum), [1.397525961, 0.5885369335, 0.3130299429, 0.1729528864]) < 1e-4
             @test relerr(col(m.Qc.modvQc, 4, norm), [0.1276191146, 0.05813039893, 0.03119328236, 0.0129534987]) < 1e-4
-            @test relerr(col(m.Q.modvQ, 4, sum), [4.676764745, 2.407008806, 1.022989535, 0.8209439997]) < 1e-4
-            @test relerr(col(m.Q.modvQ, 4, norm), [0.7694247672, 0.3568882914, 0.1343441698, 0.09823315433]) < 1e-4
-            @test relerr(col(m.PD.modvPeakDelay, 4, sum), [1.650676756, 0.08008874139, -0.6808983896, -13.55687695]) < 1e-4
-            @test relerr(col(m.PD.modvPeakDelay, 4, norm), [0.8606954211, 0.6005918641, 0.5232081821, 2.332801464]) < 1e-4
+            @test relerr(col(m.Q.modvQ, 4, sum), [4.68155997, 2.41357681, 1.012661244, 0.8131890237]) < 1e-4
+            @test relerr(col(m.Q.modvQ, 4, norm), [0.7692642823, 0.3568840117, 0.133427395, 0.09722094344]) < 1e-4
+            @test relerr(col(m.PD.modvPeakDelay, 4, sum), [1.591025345, 0.08994704982, -0.5911138763, -13.38414193]) < 1e-4
+            @test relerr(col(m.PD.modvPeakDelay, 4, norm), [0.8898687574, 0.6161905861, 0.5416660843, 2.329852318]) < 1e-4
             @test relerr(m.Qc.residualRedQc, [0.42384763, 0.3221493389, 0.4044533195, 0.5794773501]) < 1e-4
-            @test relerr(m.Q.residualRedQ, [0.6030359159, 0.7018031743, 0.7074856009, 0.7376396485]) < 1e-4
+            @test relerr(m.Q.residualRedQ, [0.6011915295, 0.702891887, 0.7089770536, 0.7419354323]) < 1e-4
             # Coda normalization: theoretical diffusion constant (diffusionConstant =
             # "Theoretical"), average Q⁻¹ for every frequency (MuRAT 4.1)
             @test m.Q.estimatedDiffusion ≈ 2.5 ./ 3 ./ [0.12, 0.12, 0.1, 0.1] ./ [0.8, 0.6, 0.4, 0.2]
             @test size(m.Q.averageQ) == (2, 2, 4)
-            @test relerr(m.Q.averageQ[2, 1, :], [0.02344091463, 0.01128871417, 0.004278344564, 0.003597293981]) < 1e-6
-            @test relerr(m.Q.codaConstants[2, :], [0.5883537896, 0.3088511406, 0.1538770038, 0.1094717604]) < 1e-6
+            @test relerr(m.Q.averageQ[2, 1, :], [0.02343871115, 0.01128811218, 0.004279129577, 0.003598231556]) < 1e-6
+            @test relerr(m.Q.codaConstants[2, :], [0.5883201987, 0.3088355997, 0.1538713798, 0.1094697118]) < 1e-6
             # Checkerboard outputs at 12 Hz depend on the FISTA step size, i.e. on the
             # randn stream, which differs between Julia 1.10 and 1.11+ (up to 6e-4)
             @test relerr(col(m.Qc.modvQc, 7, sum), [2.29900347, 1.061438722, 0.6821136708, 0.2577257461]) < 2e-3
             @test relerr(col(m.Qc.modvQc, 7, norm), [0.1555749272, 0.06912653079, 0.04140211339, 0.01550964315]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, sum), [2.612368716, 1.2702115, 0.774083919, 0.2997333205]) < 2e-3
-            @test relerr(col(m.Q.modvQ, 7, norm), [0.1858049722, 0.08852239441, 0.05006564353, 0.01944270875]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, sum), [2.587387731, 1.259873763, 0.767292895, 0.2970344096]) < 2e-3
+            @test relerr(col(m.Q.modvQ, 7, norm), [0.1849772296, 0.08788743467, 0.04983844359, 0.01936104518]) < 2e-3
 
             # Hit counts of Qc and Q (MuRAT 4.2; zero before): data with nonzero
             # sensitivity in a cell; for Qc every crossed cell has at least one

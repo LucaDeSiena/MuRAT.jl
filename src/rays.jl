@@ -18,8 +18,9 @@
 Finds the cell of the propagation grid that contains the point (`xx`, `yy`, `zz`),
 i.e. the indices of its shallowest south-west corner node. Used by the velocity
 interpolation during ray tracing.
-MATLAB: `Murat_cornering.m`. Difference: if the point lies exactly on the first node
-of an axis, MATLAB `find` would return empty; here the index falls back to 1.
+MATLAB: `Murat_cornering.m` (MuRAT 4.1.1: a point on a node, including the west,
+south and top edges, belongs to the cell that starts there; a point on the last node
+belongs to the last cell).
 
 # Arguments
 - `xx`, `yy`, `zz`: point coordinates in m (z = altitude, negative downwards).
@@ -51,10 +52,11 @@ function murat_cornering(xx, yy, zz, grid)
         return argmax(xG), argmin(abs.(yy .- yG)), argmin(abs.(zz .- zG)), 1
     end
     # Inside: last node west/south of the point and, since z decreases, the last
-    # node above it (shallowest-SW-corner convention of MuRAT).
-    ip = something(findlast(<(xx), xG), 1)
-    jp = something(findlast(<(yy), yG), 1)
-    kp = something(findlast(>(zz), zG), 1)
+    # node above it (shallowest-SW-corner convention of MuRAT); a point on a node
+    # belongs to the cell that starts there, the last node to the last cell
+    ip = min(something(findlast(<=(xx), xG), 1), length(xG) - 1)
+    jp = min(something(findlast(<=(yy), yG), 1), length(yG) - 1)
+    kp = min(something(findlast(>=(zz), zG), 1), length(zG) - 1)
     return ip, jp, kp, 0
 end
 
@@ -82,8 +84,9 @@ end
     murat_velocity(xx, yy, zz, grid, pvel) -> v
 
 Velocity at a point by trilinear interpolation of the propagation model `pvel`
-(size (ny, nx, nz)). Outside the grid it returns the value of the nearest node.
-MATLAB: `Murat_velocity.m`.
+(size (ny, nx, nz)). Outside the grid the point is moved to the nearest grid face,
+so the velocity is continuous across the grid boundary.
+MATLAB: `Murat_velocity.m` (MuRAT 4.1.1; before, the value of the nearest node).
 
 # Arguments
 - `xx`, `yy`, `zz`: point coordinates in m.
@@ -95,8 +98,8 @@ MATLAB: `Murat_velocity.m`.
 - Interpolated velocity, same units as `pvel`.
 """
 function murat_velocity(xx, yy, zz, grid, pvel)
-    ip, jp, kp, flag = murat_cornering(xx, yy, zz, grid)
-    flag > 0 && return pvel[jp, ip, kp]
+    xx, yy, zz = clamp_to_grid(xx, yy, zz, grid)
+    ip, jp, kp, _ = murat_cornering(xx, yy, zz, grid)
     xf, yf, zf, _, _, _ = cell_fractions(xx, yy, zz, grid, ip, jp, kp)
     # Interpolate along x on the four cell edges, then along y, then along z
     c00 = pvel[jp, ip, kp] * (1 - xf) + pvel[jp, ip+1, kp] * xf
@@ -113,8 +116,11 @@ end
 
 Velocity gradient at a point: analytic derivative of the trilinear interpolant
 used by `murat_velocity`. Needed by the bending step to know in which direction
-the ray should be pushed (towards higher velocity). Zero gradient outside the grid.
-MATLAB: `Murat_veldicity.m`.
+the ray should be pushed (towards higher velocity). Outside the grid the velocity is
+constant along the normal to the nearest face (see `murat_velocity`): the gradient is
+that on the face, with the components along the directions where the point is outside
+set to zero.
+MATLAB: `Murat_veldicity.m` (MuRAT 4.1.1; before, zero gradient outside the grid).
 
 # Arguments
 - `xx`, `yy`, `zz`: point coordinates in m.
@@ -124,11 +130,12 @@ MATLAB: `Murat_veldicity.m`.
 - `vx`, `vy`, `vz`: dv/dx, dv/dy, dv/dz in (units of `pvel`) per m.
 """
 function murat_veldicity(xx, yy, zz, grid, pvel)
-    ip, jp, kp, flag = murat_cornering(xx, yy, zz, grid)
-    if flag > 0
-        z0 = zero(float(promote_type(eltype(pvel), typeof(xx), typeof(yy), typeof(zz))))
-        return z0, z0, z0
-    end
+    xG, yG, zG = grid.x, grid.y, grid.z
+    outX = xx < minimum(xG) || xx > maximum(xG)
+    outY = yy < minimum(yG) || yy > maximum(yG)
+    outZ = zz < minimum(zG) || zz > maximum(zG)
+    xx, yy, zz = clamp_to_grid(xx, yy, zz, grid)
+    ip, jp, kp, _ = murat_cornering(xx, yy, zz, grid)
     xf, yf, zf, xd, yd, zd = cell_fractions(xx, yy, zz, grid, ip, jp, kp)
     xf1, yf1, zf1 = 1 - xf, 1 - yf, 1 - zf
     # Corner values: vXYZ with 0/1 = lower/upper index along x, y, z
@@ -144,38 +151,43 @@ function murat_veldicity(xx, yy, zz, grid, pvel)
           xf1 * zf * (v011 - v001) + xf * zf * (v111 - v101)) / yd
     vz = (xf1 * yf1 * (v001 - v000) + xf * yf1 * (v101 - v100) +
           xf1 * yf * (v011 - v010) + xf * yf * (v111 - v110)) / zd
-    return vx, vy, vz
+    return outX ? zero(vx) : vx, outY ? zero(vy) : vy, outZ ? zero(vz) : vz
 end
 
+# Point moved to the nearest point of the grid (unchanged inside)
+clamp_to_grid(xx, yy, zz, grid) =
+    (clamp(xx, extrema(grid.x)...), clamp(yy, extrema(grid.y)...), clamp(zz, extrema(grid.z)...))
+
 """
-    murat_traveling(x, y, z, grid, v, pvel, pvelm = pvel .* 1000) -> (ta, tra)
+    murat_traveling(x, y, z, grid, v, pvel) -> (ta, tra)
 
 Cumulative travel time along the ray polyline (`x`, `y`, `z`), used by
 `murat_tracing` to decide when the pseudo-bending has converged.
-MATLAB: `Murat_traveling.m` (reproduced as is, including its unit mix, see below).
+MATLAB: `Murat_traveling.m` (MuRAT 4.1.1: both branches in ms; before, the long
+branch used the model in m/s and returned s).
 
 Two branches, chosen from the length of the FIRST segment only:
 - short segments (≤ 5 propagation cells): time from the velocities `v` at the ray
-  points (km/s) and lengths in m, so the time is in ms;
+  points;
 - long segments: each segment is split into pieces ≤ 5 cells and the velocity is
-  sampled at their midpoints from `pvelm` (m/s), so the time is in s.
+  sampled at their midpoints from `pvel`.
+Lengths are in m and velocities in km/s, so the time is in ms.
 
 # Arguments
 - `x`, `y`, `z`: ray point coordinates in m (vectors of length n ≥ 2).
 - `grid`: propagation grid (see `murat_cornering`).
 - `v`: velocity at each ray point (km/s), from `murat_velocity`.
 - `pvel`: propagation velocity model (ny, nx, nz), km/s.
-- `pvelm`: the same model in m/s (`murat_data` computes it once per run).
 
 # Returns
-- `ta`: cumulative travel time at each point (`ta[1] = 0`), length n.
-- `tra`: total travel time (= `ta[end]`).
+- `ta`: cumulative travel time at each point (`ta[1] = 0`, ms), length n.
+- `tra`: total travel time (= `ta[end]`, ms).
 """
-function murat_traveling(x, y, z, grid, v, pvel, pvelm = pvel .* 1000)
+function murat_traveling(x, y, z, grid, v, pvel)
     xG, yG, zG = grid.x, grid.y, grid.z
     distlim = 5 * maximum((xG[2] - xG[1], yG[2] - yG[1], zG[2] - zG[1]))
     n = length(x)
-    FT = float(promote_type(eltype(x), eltype(y), eltype(z), eltype(v), eltype(pvelm)))
+    FT = float(promote_type(eltype(x), eltype(y), eltype(z), eltype(v), eltype(pvel)))
     ta = zeros(FT, n)
     ds = sqrt((x[2] - x[1])^2 + (y[2] - y[1])^2 + (z[2] - z[1])^2)
     if ds <= distlim
@@ -201,7 +213,7 @@ function murat_traveling(x, y, z, grid, v, pvel, pvelm = pvel .* 1000)
                 # Velocity at the midpoint of piece j
                 h = j - FT(0.5)
                 vp = murat_velocity(x[i-1] + h * ds * xc, y[i-1] + h * ds * yc, z[i-1] + h * ds * zc,
-                                    grid, pvelm)
+                                    grid, pvel)
                 tra += ds / vp
             end
             ta[i] = tra
@@ -264,38 +276,39 @@ function murat_bending!(x, y, z, grid, v, pvel)
 end
 
 """
-    murat_tracing(ray, grid, pvel, pvelm = pvel .* 1000) -> rma (n × 5)
+    murat_tracing(ray, grid, pvel) -> rma (n × 5)
 
 Minimum-time path between source (`ray[:,1]`) and receiver (`ray[:,2]`) by
 pseudo-bending. Starts from the straight segment (3 points), bends it repeatedly
 (`murat_bending!`) and, whenever the travel time stops decreasing by more than the
 time threshold, doubles the number of points (inserting midpoints), until both the
-travel time and the point spacing converge (or 100 iterations).
-MATLAB: `Murat_tracing.m`.
+travel time and the point spacing converge (or 100 iterations). A ray that reaches
+the maximum number of points is kept, with a warning.
+MATLAB: `Murat_tracing.m` (MuRAT 4.1.1: tolerance in ms, warning instead of an error
+at the point limit, travel times recomputed on the final ray).
 
 # Arguments
 - `ray`: 3 × 2 matrix, columns = source and receiver `[x; y; z]` in m.
 - `grid`: propagation grid (see `murat_cornering`).
 - `pvel`: propagation velocity model (ny, nx, nz), km/s.
-- `pvelm`: the same model in m/s (`murat_data` computes it once per run).
 
 # Returns
 - `rma`: n × 5 matrix `[index x y z time]` per ray point; x, y, z in m, time =
-  cumulative travel time from `murat_traveling` divided by 1000 (s when the short
-  branch of `murat_traveling` is used).
+  cumulative travel time in s.
 """
-function murat_tracing(ray, grid, pvel, pvelm = pvel .* 1000)
+function murat_tracing(ray, grid, pvel)
     maxit = 100
     # Maximum number of ray points (30 × 10000 in MATLAB)
     max3 = 3 * 10000
     xG, yG, zG = grid.x, grid.y, grid.z
-    # dconv: diagonal of one propagation cell (m); tlim: time to cross it (s) at
-    # the mean model velocity (m/s)
+    # dconv: diagonal of one propagation cell (m); tlim: travel-time tolerance in ms,
+    # as the times of murat_traveling: 1/100 of the time to cross one cell at the mean
+    # model velocity (km/s). MuRAT ≤ 4.1.0 had it in s, so long rays kept doubling.
     dconv = sqrt((xG[2] - xG[1])^2 + (yG[2] - yG[1])^2 + (zG[2] - zG[1])^2)
-    tlim = dconv / mean(pvelm)
+    tlim = dconv / mean(pvel) / 100
     # Initial ray: source, midpoint, receiver (in the type of the coordinates and
     # velocities, since the bending moves the points according to the velocity)
-    FT = float(promote_type(eltype(ray), eltype(pvel), eltype(pvelm)))
+    FT = float(promote_type(eltype(ray), eltype(pvel)))
     x = FT[ray[1, 1], (ray[1, 1] + ray[1, 2]) / 2, ray[1, 2]]
     y = FT[ray[2, 1], (ray[2, 1] + ray[2, 2]) / 2, ray[2, 2]]
     z = FT[ray[3, 1], (ray[3, 1] + ray[3, 2]) / 2, ray[3, 2]]
@@ -303,12 +316,12 @@ function murat_tracing(ray, grid, pvel, pvelm = pvel .* 1000)
     # Broadcasts, not comprehensions: a closure capturing the reassigned x, y, z
     # would make them untyped (boxed)
     v = murat_velocity.(x, y, z, Ref(grid), Ref(pvel))
-    ta, tra = murat_traveling(x, y, z, grid, v, pvel, pvelm)
+    ta, tra = murat_traveling(x, y, z, grid, v, pvel)
     ttsave = zero(tra)
     for _ in 1:maxit
         prevT = tra
         murat_bending!(x, y, z, grid, v, pvel)
-        ta, tra = murat_traveling(x, y, z, grid, v, pvel, pvelm)
+        ta, tra = murat_traveling(x, y, z, grid, v, pvel)
         # Bending no longer reduces the travel time significantly
         if prevT - tra < tlim
             # Converged if the time is stable since the last refinement and the
@@ -320,7 +333,12 @@ function murat_tracing(ray, grid, pvel, pvelm = pvel .* 1000)
             # Otherwise double the number of segments
             ttsave = tra
             nnew = 2n - 1
-            nnew > max3 && error("Too many points, reduce them or increase max3")
+            if nnew > max3
+                # Keep the current ray instead of stopping the run (a 3D model is
+                # traced on a grid with half the inversion step: more points)
+                @warn "Ray reached $n points without converging; keeping it. Use a coarser grid." maxlog = 10
+                break
+            end
             # Old points at odd indices, midpoints of consecutive points at even ones
             refine(a) = [isodd(i) ? a[(i+1)÷2] : (a[i÷2] + a[i÷2+1]) / 2 for i in 1:nnew]
             x, y, z = refine(x), refine(y), refine(z)
@@ -329,7 +347,9 @@ function murat_tracing(ray, grid, pvel, pvelm = pvel .* 1000)
             ta = zeros(eltype(ta), n)
         end
     end
-    # As MATLAB: travel time divided by 1000 (ms -> s for the short branch)
+    # The last iteration may end right after a doubling, which resets ta to zeros:
+    # travel times along the final ray (ms -> s)
+    ta, _ = murat_traveling(x, y, z, grid, v, pvel)
     return hcat(collect(FT, 1:n), x, y, z, ta ./ 1000)
 end
 
@@ -448,7 +468,7 @@ function murat_segments(modv, rma)
 end
 
 """
-    murat_rays(modv, grid, pvel, locM, pvelm = pvel .* 1000) -> (Apd, AQ, luntot, rplot, rayCrossing)
+    murat_rays(modv, grid, pvel, locM) -> (Apd, AQ, luntot, rplot, rayCrossing)
 
 Traces the ray of one source-station pair (`murat_tracing`) and measures its
 length in each inversion cell (`murat_segments`) to build that pair's rows of the
@@ -461,7 +481,6 @@ MATLAB: `Murat_rays.m`.
 - `grid`: propagation grid (see `murat_cornering`).
 - `pvel`: propagation velocity model (ny, nx, nz), km/s.
 - `locM`: `[xs ys zs xr yr zr]`, source then receiver coordinates in m.
-- `pvelm`: `pvel` in m/s (`murat_data` computes it once per run).
 
 # Returns
 - `Apd`: peak-delay matrix row, ray length per cell in km (length nModel).
@@ -471,11 +490,11 @@ MATLAB: `Murat_rays.m`.
 - `rplot`: 100 × 5 subsample of the ray `[index x y z time]` for plotting.
 - `rayCrossing`: hit count per cell (length nModel).
 """
-function murat_rays(modv, grid, pvel, locM, pvelm = pvel .* 1000)
+function murat_rays(modv, grid, pvel, locM)
     nCells = size(modv, 1)
     # Columns: source, receiver
     ray = reshape(locM, 3, 2)
-    rma = murat_tracing(ray, grid, pvel, pvelm)
+    rma = murat_tracing(ray, grid, pvel)
     blocch, lunpar, luntot, s, rayCrossing = murat_segments(modv, rma)
     Apd = zeros(eltype(lunpar), nCells)
     AQ = zeros(promote_type(eltype(lunpar), eltype(s)), nCells)
