@@ -103,8 +103,10 @@ function murat_checks(input::MuratInput)
     g.STime = s.STime === nothing ? "t0" : s.STime
 
     # Data
-    g.listSac = list_sac(s.dataDirectory)
-    isempty(g.listSac) && error("No SAC files found in $(s.dataDirectory)")
+    g.listSac, nonSac = list_sac(s.dataDirectory, Val(:skipped))
+    isempty(g.listSac) && error("No SAC files (*.sac or *.SAC) found in $(s.dataDirectory)")
+    isempty(nonSac) || @warn "$(length(nonSac)) file(s) in $(s.dataDirectory) are not SAC " *
+        "files and are ignored (first: $(nonSac[1])). Move them out of the data folder."
     headers, table, flag = test_data(g.listSac, g.originTime, g.PTime, g.STime)
     g.sacHeader = headers
     flag in (1, 3) && @warn "Missing origin times."
@@ -305,8 +307,50 @@ function murat_modv3d(modvOriginal, origin, ending, nLat, nLon, nzc)
     xp = matlab_colon(xM1[1], r2x, xM1[end])
     yp = matlab_colon(yM1[1], r2y, yM1[end])
     zp = matlab_colon(zM1[1], -r2z, zM1[end])
+    # Warn when the propagation grid reaches beyond the velocity model
+    murat_check_velocity_coverage(xOrC, yOrC, zOrC, xp, yp, zp)
     _, _, _, modvProp, modvPmesh = rescale_field(xOrC, yOrC, zOrC, vOrC, xp, yp, zp)
     return modvProp, modvPmesh, modvEqSpace, modvPlot
+end
+
+"""
+    murat_check_velocity_coverage(xModel, yModel, zModel, xGrid, yGrid, zGrid) -> NamedTuple
+
+Checks that a 3D velocity model covers the propagation grid. `rescale_field` fills
+grid nodes outside the model with the nearest model value, so rays near the edges
+travel through velocities that were never defined. When the grid extends beyond the
+model by more than half a grid step on any side, warns and lists the sides and
+distances. Pad the velocity model, or shrink the grid.
+MATLAB: `Murat_checkVelocityCoverage.m` (MuRAT 4.2, PR #85).
+
+# Arguments
+- `xModel`, `yModel`, `zModel`: coordinates of the velocity-model nodes (m; z is
+  altitude, positive up).
+- `xGrid`, `yGrid`, `zGrid`: coordinate vectors of the propagation grid (m).
+
+# Returns
+`(west, east, south, north, top, bottom)`: how far (m) the grid extends beyond the
+model on each side; 0 where the model covers it.
+"""
+function murat_check_velocity_coverage(xModel, yModel, zModel, xGrid, yGrid, zGrid)
+    halfstep(v) = (u = sort(unique(v)); length(u) < 2 ? 0.0 : minimum(diff(u)) / 2)
+    tol = (halfstep(xGrid), halfstep(yGrid), halfstep(zGrid))
+    gap = (west   = max(0.0, minimum(xModel) - minimum(xGrid)),
+           east   = max(0.0, maximum(xGrid) - maximum(xModel)),
+           south  = max(0.0, minimum(yModel) - minimum(yGrid)),
+           north  = max(0.0, maximum(yGrid) - maximum(yModel)),
+           top    = max(0.0, maximum(zGrid) - maximum(zModel)),
+           bottom = max(0.0, minimum(zModel) - minimum(zGrid)))
+    axisOf = (1, 1, 2, 2, 3, 3)
+    msg = String[]
+    for (k, side) in enumerate(keys(gap))
+        gap[side] > tol[axisOf[k]] &&
+            push!(msg, string(side, " by ", round(gap[side] / 1000, digits = 1), " km"))
+    end
+    isempty(msg) || @warn "The propagation grid extends beyond the 3D velocity model " *
+        "($(join(msg, ", "))). Velocities there are copied from the nearest model " *
+        "nodes. Pad the velocity model or shrink the grid."
+    return gap
 end
 
 # Numeric table separated by spaces, tabs or commas (like MATLAB `load`).

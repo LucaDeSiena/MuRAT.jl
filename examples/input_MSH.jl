@@ -66,7 +66,9 @@ MuratInput(
     kernelType             = "differential",
     nSubwindows            = 5,
 
-    # Qc measurement ("Linearized" or "NonLinear") and fit threshold
+    # Qc measurement ("Linearized" or "NonLinear") and fit threshold: minimum |R| of the
+    # linear fit for "Linearized" (|R|, not R²; 0.3 keeps R² > 0.09), maximum σ for
+    # "NonLinear" (0 = none)
     QcMeasurement          = "NonLinear",
     fitTresholdLinear      = 0,
     # Qc data selection: outliers removed around

@@ -107,15 +107,21 @@ end
 
 """
     list_sac(folder) -> Vector{String}
+    list_sac(folder, Val(:skipped)) -> (Vector{String}, Vector{String})
 
-Lists the SAC files of a folder (any extension case, hidden files skipped).
-Returns full paths sorted by file name.
-MATLAB: `createsList([dataDirectory '/*.sac'])` in `Murat_checks.m`. Difference:
-MATLAB matches only `.sac` (case-sensitive on Linux), here `.SAC` is also accepted.
+Lists the SAC files of a folder: files with a `.sac` extension in any case
+(`.sac`, `.SAC`). Hidden files (names starting with '.') and sub-folders are
+skipped. Returns full paths sorted by file name. With `Val(:skipped)` it also
+returns the names of the other visible files, which `murat_checks` reports.
+MATLAB: `Murat_listSac.m` (MuRAT 4.2, PR #85; before, MATLAB matched `*.sac` only,
+which is case-sensitive on Linux, and `Murat_testData` read every visible file).
 """
-function list_sac(folder::AbstractString)
-    names = filter(n -> !startswith(n, ".") && lowercase(splitext(n)[2]) == ".sac", readdir(folder))
-    return [joinpath(folder, n) for n in sort(names)]
+list_sac(folder::AbstractString) = list_sac(folder, Val(:skipped))[1]
+
+function list_sac(folder::AbstractString, ::Val{:skipped})
+    names = sort(filter(n -> !startswith(n, ".") && isfile(joinpath(folder, n)), readdir(folder)))
+    isSac = [lowercase(splitext(n)[2]) == ".sac" for n in names]
+    return [joinpath(folder, n) for n in names[isSac]], names[.!isSac]
 end
 
 """
