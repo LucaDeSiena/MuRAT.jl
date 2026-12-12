@@ -226,6 +226,38 @@ using Random
         end
     end
 
+    @testset "SAC list and 3D model coverage (MuRAT 4.2, MATLAB PR #85)" begin
+        mktempdir() do dir
+            for f in ("a.sac", "b.SAC", "saved_traces.txt", ".hidden.sac")
+                touch(joinpath(dir, f))
+            end
+            mkdir(joinpath(dir, "sub.sac"))                  # a folder, not a file
+            files, skipped = MuRAT.list_sac(dir, Val(:skipped))
+            @test basename.(files) == ["a.sac", "b.SAC"]
+            @test skipped == ["saved_traces.txt"]
+            @test MuRAT.list_sac(dir) == files
+            empty = mkdir(joinpath(dir, "empty"))
+            @test MuRAT.list_sac(empty, Val(:skipped)) == (String[], String[])
+        end
+        nodes(x0, x1, y0, y1, zt, zb) = vec.(collect.(ndgrid_like(range(x0, x1, 5), range(y0, y1, 5), range(zt, zb, 5))))
+        ndgrid_like(a, b, c) = ([x for x in a, y in b, z in c], [y for x in a, y in b, z in c],
+                                [z for x in a, y in b, z in c])
+        g = collect(0.0:500:10000)
+        # Model covers the grid: no warning, zero gaps
+        x, y, z = nodes(-1000, 11000, -1000, 11000, 3000, -21000)
+        gap = @test_logs MuRAT.murat_check_velocity_coverage(x, y, z, g, g, collect(2000.0:-500:-20000))
+        @test all(==(0), values(gap))
+        # Grid 2 km beyond the model to the east and 4 km below it
+        x, y, z = nodes(0, 8000, 0, 10000, 1000, -4000)
+        gap = @test_logs (:warn, r"east by 2.0 km, bottom by 4.0 km") MuRAT.murat_check_velocity_coverage(
+            x, y, z, g, g, collect(1000.0:-200:-8000))
+        @test gap.east == 2000 && gap.bottom == 4000
+        @test gap.west + gap.south + gap.north + gap.top == 0
+        # Less than half a grid step beyond the model: tolerated
+        x, y, z = nodes(200, 10000, 0, 10000, 2000, -20000)
+        @test_logs MuRAT.murat_check_velocity_coverage(x, y, z, g, g, collect(2000.0:-500:-20000))
+    end
+
     @testset "ray tracing" begin
         x, y, z = collect(0.0:1000:5000), collect(0.0:1000:4000), collect(0.0:-1000:-4000)
         grid = (x = x, y = y, z = z)
@@ -865,7 +897,9 @@ using Random
         cd(mktempdir()) do
             input = include(joinpath(pkgdir(MuRAT), "examples", "input_MSH.jl"))
             # The example data have no origin and S times (expected warnings)
-            warnings = ((:warn, "Missing origin times."), (:warn, "Missing S-wave times."))
+            # The MSH grid ends at 122.000°W, the model at 122.074°W (MATLAB gives the same)
+            warnings = ((:warn, "Missing origin times."), (:warn, "Missing S-wave times."),
+                        (:warn, r"beyond the 3D velocity model \(east by 5\.4 km\)"))
             # With the MuRAT 4.1.1 Qc weights FISTA converges before MaximumIterations
             # (4.1.0 weights: 12 iteration-limit warnings)
             m = @test_logs warnings... redirect_stdout(() -> run_murat(input; plots = false), devnull)

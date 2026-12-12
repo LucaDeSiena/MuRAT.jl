@@ -37,7 +37,10 @@ Fields without a default are mandatory keywords.
   window) or `"average"` (mean of the kernels at the centres of `nSubwindows`
   equal subwindows of the coda window; `nSubwindows`, default 5);
   `QcMeasurement`: `"Linearized"` or `"NonLinear"`; `fitTresholdLinear`: threshold
-  on the Qc uncertainty used to retain Qc measurements (`Murat_retainQc`).
+  used to retain Qc measurements (`Murat_retainQc`): for `"Linearized"`, the minimum
+  absolute correlation coefficient |R| of the linear fit (|R|, not R²: 0.3 keeps fits
+  with R² above 0.09; kept fits are weighted by R²); for `"NonLinear"`, the maximum
+  uncertainty σ (0 = no threshold).
 - `QcMinRayLength`: **deprecated** (removed in MuRAT.jl 0.3), use `minRayLengthQc`.
   Minimum ray length (km) of the data used for Qc (default 0), applied before the
   mean/median selection.

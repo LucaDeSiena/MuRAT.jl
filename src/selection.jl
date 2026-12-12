@@ -16,7 +16,8 @@ MATLAB: `Murat_dataWarning.m`.
 - `files`: SAC file names (one per trace).
 - `tresholdnoise`: minimum energy ratio (direct/coda and coda/noise).
 - `maPD`, `miPD`: maximum and minimum peak delay (s).
-- `fT`: threshold on the Qc uncertainty (input `fitTresholdLinear`).
+- `fT`: input `fitTresholdLinear`: minimum |R| (`"Linearized"`, not R²) or maximum σ
+  (`"NonLinear"`, 0 = no threshold).
 - `peakd`, `Qm`, `RZZ`, `rapspcn`, `rapsp`: peak delay (s), inverse Qc, Qc
   uncertainty, coda-to-noise and direct-to-coda ratios (nData × nFreq each).
 - `comp`: number of components; `flag`: 0 on the first call, then the value
@@ -201,7 +202,8 @@ than 100 km and used mean + 1 standard deviation). MuRAT 4.0 stored `1/|R|` and 
 nothing. 4.1.1 tests `|R| > fT`, as here.
 
 # Arguments
-- `fT`: uncertainty threshold (input `fitTresholdLinear`).
+- `fT`: input `fitTresholdLinear`: minimum |R| (`"Linearized"`, not R²) or maximum σ
+  (`"NonLinear"`, 0 = no threshold).
 - `Qm`, `RZZ`: inverse Qc and the value stored by `murat_qc` (`|R|` for
   `"Linearized"`, σ for `"NonLinear"`), one per recording.
 - `QcM`: `"Linearized"` or `"NonLinear"`.
